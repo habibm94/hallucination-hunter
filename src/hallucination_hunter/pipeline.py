@@ -13,9 +13,10 @@ read ``err.detail`` for structured display.
 
 from __future__ import annotations
 
-import json
+import contextlib
 import os
-from typing import Callable
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from dotenv import load_dotenv
 
@@ -37,7 +38,7 @@ from hallucination_hunter.errors import (
 from hallucination_hunter.extraction import ClaimExtractor
 from hallucination_hunter.metrics import MetricsEngine
 from hallucination_hunter.models import AuditReport, ClaimResult, Verdict
-from hallucination_hunter.providers import create_provider
+from hallucination_hunter.providers import PROVIDER_DEFAULT_MODELS, create_provider
 from hallucination_hunter.providers.base import (
     AuthenticationError as ProviderAuthenticationError,
 )
@@ -50,7 +51,7 @@ from hallucination_hunter.providers.base import (
 from hallucination_hunter.providers.base import (
     ResponseParseError as ProviderParseError,
 )
-from hallucination_hunter.providers.gemini import DEFAULT_GEMINI_MODEL
+from hallucination_hunter.relevance import RelevanceJudge
 from hallucination_hunter.taxonomy import TaxonomyClassifier
 from hallucination_hunter.verification import NLIVerifier
 
@@ -64,6 +65,12 @@ PROVIDER_ENV_KEYS: dict[str, str] = {
     "grok": "XAI_API_KEY",
     "groq": "GROQ_API_KEY",
 }
+
+
+def default_model(provider: str) -> str:
+    """``<PROVIDER>_MODEL`` from the environment, else the built-in default."""
+    key = provider.lower().strip()
+    return os.getenv(f"{key.upper()}_MODEL") or PROVIDER_DEFAULT_MODELS.get(key, "")
 
 
 def provider_env_key(provider: str) -> str:
@@ -84,7 +91,10 @@ class HallucinationHunter:
         api_key: Provider API key. Falls back to the provider's own
             environment variable (see ``PROVIDER_ENV_KEYS``) when omitted.
         provider: Provider name string (default: ``'gemini'``).
-        model: Model identifier (default: ``gemini-2.5-flash-lite``).
+        model: Model identifier. Default: ``<PROVIDER>_MODEL`` env var, else
+            the provider's built-in default (see ``PROVIDER_DEFAULT_MODELS``).
+        max_workers: Parallel judge calls per audit. Default: ``HH_MAX_WORKERS``
+            env var, else 4. Use 1 on tight free-tier rate limits.
         _provider_instance: Internal use only — pre-built provider, used
             by the UI and tests to avoid re-instantiating.
 
@@ -97,14 +107,17 @@ class HallucinationHunter:
         self,
         api_key: str | None = None,
         provider: str = "gemini",
-        model: str = DEFAULT_GEMINI_MODEL,
+        model: str | None = None,
         _provider_instance=None,
+        max_workers: int | None = None,
     ) -> None:
+        self.max_workers = max(1, max_workers or int(os.getenv("HH_MAX_WORKERS", "4")))
         if _provider_instance is not None:
             self._llm = _provider_instance
         else:
             try:
                 resolved_key = api_key or os.getenv(provider_env_key(provider), "")
+                model = model or default_model(provider)
                 self._llm = create_provider(provider, resolved_key, model)
             except ProviderAuthenticationError as e:
                 raise AuthError(
@@ -126,6 +139,7 @@ class HallucinationHunter:
         self._extractor = ClaimExtractor(self._llm)
         self._verifier = NLIVerifier(self._llm)
         self._taxonomy = TaxonomyClassifier(self._llm)
+        self._relevance = RelevanceJudge(self._llm)
         self._scorer = MetricsEngine()
         self.provider_name = provider
         self.model_name = model
@@ -163,17 +177,15 @@ class HallucinationHunter:
 
         def _progress(msg: str) -> None:
             if progress_callback:
-                try:
+                # Never let a UI callback failure break the pipeline.
+                with contextlib.suppress(Exception):
                     progress_callback(msg)
-                except Exception:
-                    # Never let a UI callback failure break the pipeline.
-                    pass
 
         # ------- Stage 0: input validation (no LLM calls) -------
-        for validator, value, label in (
-            (validate_source, source, "source"),
-            (validate_question, question, "question"),
-            (validate_answer, answer, "answer"),
+        for validator, value in (
+            (validate_source, source),
+            (validate_question, question),
+            (validate_answer, answer),
         ):
             err = validator(value)
             if err is not None:
@@ -196,48 +208,43 @@ class HallucinationHunter:
                 )
             )
 
-        # ------- Stage 2: NLI verification -------
+        # ------- Stage 2: verification + relevance, in parallel -------
+        # Claims are independent, so up to ``max_workers`` judge calls run
+        # at once (I/O bound). Relevance runs alongside and is non-fatal.
         _progress(f"Verifying {len(claims)} claim(s)\u2026")
-        try:
-            results = self._verifier.verify_all(claims, source)
-        except HallucinationHunterError:
-            raise
-        except Exception as e:
-            raise self._wrap_provider_exception(e, stage="verification") from e
-
-        # ------- Stage 2.5: taxonomy classification -------
-        # Only classify non-ENTAIL claims (hallucinated or ungrounded).
-        # Rebuild ClaimResult objects with populated hallucination_tags.
-        # Taxonomy errors are non-fatal: if classification fails for a
-        # claim, that claim keeps its empty tags and the audit continues.
-        _progress("Classifying hallucination types\u2026")
-        enriched_results: list[ClaimResult] = []
-        for cr in results:
-            if cr.verdict == Verdict.ENTAIL:
-                enriched_results.append(cr)
-                continue
+        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+            relevance_future = pool.submit(self._relevance.score, source, question, answer)
             try:
-                tags = self._taxonomy.classify(cr.claim, cr.verdict, source)
+                results = list(pool.map(lambda c: self._verifier.verify(c, source), claims))
+            except HallucinationHunterError:
+                raise
+            except Exception as e:
+                raise self._wrap_provider_exception(e, stage="verification") from e
+
+            # ------- Stage 2.5: taxonomy for non-ENTAIL claims (non-fatal) -------
+            _progress("Classifying hallucination types\u2026")
+
+            def _tag(cr: ClaimResult) -> ClaimResult:
+                if cr.verdict == Verdict.ENTAIL:
+                    return cr
+                try:
+                    tags = self._taxonomy.classify(cr.claim, cr.verdict, source)
+                except Exception:
+                    tags = []  # keep the claim, just without type tags
+                return cr.model_copy(update={"hallucination_tags": tags})
+
+            enriched_results = list(pool.map(_tag, results))
+
+            _progress("Scoring relevance\u2026")
+            try:
+                relevance = relevance_future.result()
             except Exception:
-                # Non-fatal: keep the claim without taxonomy tags.
-                tags = []
-            # ClaimResult is frozen, so rebuild with tags attached.
-            enriched_results.append(
-                ClaimResult(
-                    claim=cr.claim,
-                    verdict=cr.verdict,
-                    score=cr.score,
-                    source_evidence=cr.source_evidence,
-                    hallucination_tags=tags,
-                )
-            )
+                relevance = None  # informational metric; never fails the audit
 
         # ------- Stage 3: metrics (pure compute, no LLM) -------
         _progress("Calculating metrics\u2026")
         try:
-            return self._scorer.build_report(
-                source, question, answer, enriched_results
-            )
+            return self._scorer.build_report(source, question, answer, enriched_results, relevance)
         except Exception as e:
             raise InternalError(
                 make_error(
@@ -279,67 +286,11 @@ class HallucinationHunter:
         report_b = self.audit(source, question, answer_b, progress_callback=_cb_b)
         return report_a, report_b
 
-    def audit_batch(
-        self,
-        examples: list[dict],
-        progress_callback: Callable[[int, int, str], None] | None = None,
-    ) -> list[AuditReport]:
-        """Audit a list of examples sequentially.
-
-        Args:
-            examples: List of dicts with keys ``source``, ``question``,
-                ``answer``. An optional ``id`` key is used for logging.
-            progress_callback: Called as ``(index, total, label)`` after
-                each audit completes.
-
-        Returns:
-            List of :class:`AuditReport` objects in input order.
-
-        Raises:
-            HallucinationHunterError: Re-raised from the first failing
-                example. Use ``audit_batch_safe`` for partial-success
-                semantics (added in v1.5).
-        """
-        reports = []
-        total = len(examples)
-        for i, ex in enumerate(examples, 1):
-            label = ex.get("id", f"case_{i}")
-            report = self.audit(
-                source=ex["source"],
-                question=ex["question"],
-                answer=ex["answer"],
-            )
-            reports.append(report)
-            if progress_callback:
-                try:
-                    progress_callback(i, total, label)
-                except Exception:
-                    pass
-        return reports
-
-    def audit_from_file(self, path: str) -> list[AuditReport]:
-        """Load a JSON batch file and audit all examples.
-
-        The file must be a JSON array where each element contains at
-        minimum the keys ``source``, ``question``, and ``answer``.
-
-        Args:
-            path: Path to a ``.json`` batch file.
-
-        Returns:
-            List of :class:`AuditReport` objects.
-        """
-        with open(path, encoding="utf-8") as fh:
-            examples = json.load(fh)
-        return self.audit_batch(examples)
-
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
     @staticmethod
-    def _wrap_provider_exception(
-        exc: Exception, *, stage: str
-    ) -> HallucinationHunterError:
+    def _wrap_provider_exception(exc: Exception, *, stage: str) -> HallucinationHunterError:
         """Map any exception from a provider/extractor/verifier call onto
         a typed :class:`HallucinationHunterError` with a stable code."""
 
@@ -374,18 +325,14 @@ class HallucinationHunter:
                         context={"stage": stage, "underlying": str(exc)},
                     )
                 )
-            if any(
-                t in msg for t in ("connection", "unreachable", "dns", "network")
-            ):
+            if any(t in msg for t in ("connection", "unreachable", "dns", "network")):
                 return NetworkError(
                     make_error(
                         "HH-NETWORK-001",
                         context={"stage": stage, "underlying": str(exc)},
                     )
                 )
-            if any(
-                t in msg for t in ("safety", "blocked", "harm", "filter")
-            ):
+            if any(t in msg for t in ("safety", "blocked", "harm", "filter")):
                 return SafetyError(
                     make_error(
                         "HH-SAFETY-001",

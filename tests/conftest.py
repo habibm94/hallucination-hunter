@@ -14,6 +14,9 @@ import pytest
 
 from hallucination_hunter.models import VERDICT_SCORES, ClaimResult, Verdict
 from hallucination_hunter.providers.base import LLMProvider
+from hallucination_hunter.relevance import RELEVANCE_PROMPT
+
+RELEVANCE_MARKER = RELEVANCE_PROMPT.split("\n", 1)[0]
 
 
 class FakeProvider(LLMProvider):
@@ -35,13 +38,21 @@ class FakeProvider(LLMProvider):
         self.__dict__["model"] = "fake-model"
         self._responses = list(responses)
         self.calls: list[str] = []
+        self.relevance_response = '{"context_relevance": 0.9, "answer_relevance": 0.8}'
 
     @property
     def name(self) -> str:
         return "fake"
 
+    def _send(self, prompt: str) -> str:  # pragma: no cover - call() is overridden
+        return self.call(prompt)
+
     def call(self, prompt: str) -> str:
         self.calls.append(prompt)
+        if prompt.startswith(RELEVANCE_MARKER):
+            # Relevance is scored by a separate, order-independent call so
+            # existing scripted response lists stay valid.
+            return self.relevance_response
         if not self._responses:
             raise RuntimeError(
                 "FakeProvider has no more scripted responses. "
@@ -95,3 +106,9 @@ def neutral_result() -> ClaimResult:
         score=VERDICT_SCORES[Verdict.NEUTRAL],
         source_evidence="",
     )
+
+
+@pytest.fixture(autouse=True)
+def _sequential_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scripted FakeProvider responses are order-dependent: run judge calls one at a time."""
+    monkeypatch.setenv("HH_MAX_WORKERS", "1")

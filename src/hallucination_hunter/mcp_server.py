@@ -40,8 +40,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from hallucination_hunter.batch import run_batch
 from hallucination_hunter.bengali import check_answer
-from hallucination_hunter.errors import HallucinationHunterError
+from hallucination_hunter.errors import HallucinationHunterError, to_error_detail
 from hallucination_hunter.ingest import (
     MAX_BATCH_ROWS,
     BatchLayout,
@@ -51,20 +52,17 @@ from hallucination_hunter.ingest import (
     read_pdf,
 )
 from hallucination_hunter.pipeline import HallucinationHunter, provider_env_key
-from hallucination_hunter.providers import PROVIDER_MODELS, SUPPORTED_PROVIDERS
+from hallucination_hunter.providers import (
+    PROVIDER_DEFAULT_MODELS,
+    PROVIDER_MODELS,
+    SUPPORTED_PROVIDERS,
+)
 
 try:  # mcp >= 2.0
     from mcp.server.mcpserver import MCPServer as _Server
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
 
-_DEFAULT_MODELS = {
-    "gemini": "gemini-2.5-flash-lite",
-    "openai": "gpt-4o-mini",
-    "anthropic": "claude-haiku-4-5",
-    "grok": "grok-3-mini",
-    "groq": "llama-3.3-70b-versatile",
-}
 _ALLOWED_EXT = {".pdf", ".xlsx", ".csv"}
 
 server = _Server(
@@ -86,6 +84,7 @@ class ToolInputError(ValueError):
 # ------------------------------------------------------------------ #
 # Helpers                                                              #
 # ------------------------------------------------------------------ #
+
 
 def _root() -> Path:
     return Path(os.getenv("HH_MCP_ROOT") or os.getcwd()).resolve()
@@ -110,8 +109,10 @@ def safe_path(path: str) -> Path:
 def _resolve(provider: str | None, model: str | None) -> tuple[str, str]:
     prov = (provider or os.getenv("LLM_PROVIDER") or "gemini").lower().strip()
     if prov not in SUPPORTED_PROVIDERS:
-        raise ToolInputError(f"Unknown provider {prov!r}. Use one of: {', '.join(SUPPORTED_PROVIDERS)}.")
-    mdl = model or os.getenv(f"{prov.upper()}_MODEL") or _DEFAULT_MODELS[prov]
+        raise ToolInputError(
+            f"Unknown provider {prov!r}. Use one of: {', '.join(SUPPORTED_PROVIDERS)}."
+        )
+    mdl = model or os.getenv(f"{prov.upper()}_MODEL") or PROVIDER_DEFAULT_MODELS[prov]
     if not os.getenv(provider_env_key(prov)):
         raise ToolInputError(
             f"No API key for {prov}. Set {provider_env_key(prov)} in the MCP server's env."
@@ -125,11 +126,24 @@ def _hunter(provider: str, model: str) -> HallucinationHunter:
 
 
 def _error(exc: Exception) -> dict[str, Any]:
-    if isinstance(exc, HallucinationHunterError):
-        d = exc.detail
-        return {"error": {"code": d.code, "message": d.message,
-                          "suggestion": d.suggestion, "retry_safe": d.retry_safe}}
-    return {"error": {"code": "HH-INPUT", "message": str(exc), "suggestion": "", "retry_safe": False}}
+    if isinstance(exc, (ToolInputError, IngestError)):
+        return {
+            "error": {
+                "code": "HH-INPUT",
+                "message": str(exc),
+                "suggestion": "",
+                "retry_safe": False,
+            }
+        }
+    d = to_error_detail(exc)
+    return {
+        "error": {
+            "code": d.code,
+            "message": d.message,
+            "suggestion": d.suggestion,
+            "retry_safe": d.retry_safe,
+        }
+    }
 
 
 def _report(report: Any, expected_language: str) -> dict[str, Any]:
@@ -151,6 +165,7 @@ def _run(fn, *args, **kwargs) -> dict[str, Any]:
 # Tools                                                                #
 # ------------------------------------------------------------------ #
 
+
 @server.tool()
 def audit_answer(
     source: str,
@@ -170,10 +185,12 @@ def audit_answer(
         provider: gemini | openai | anthropic | grok | groq (default: LLM_PROVIDER).
         model: Model id (default: <PROVIDER>_MODEL or a built-in default).
     """
+
     def go() -> dict[str, Any]:
         prov, mdl = _resolve(provider, model)
         rep = _hunter(prov, mdl).audit(source=source, question=question, answer=answer)
         return _report(rep, expected_language)
+
     return _run(go)
 
 
@@ -198,15 +215,20 @@ def audit_pdf(
         last_page: Last page (inclusive). Default: last page of the PDF.
         expected_language: "auto", "bn" or "en".
     """
+
     def go() -> dict[str, Any]:
         prov, mdl = _resolve(provider, model)
         pdf = read_pdf(safe_path(pdf_path).read_bytes())
         text = pdf.text(first_page, last_page)
         rep = _hunter(prov, mdl).audit(source=text, question=question, answer=answer)
         out = _report(rep, expected_language)
-        out["context"] = {"pages": f"{first_page}-{last_page or pdf.page_count}",
-                          "page_count": pdf.page_count, "chars": len(text)}
+        out["context"] = {
+            "pages": f"{first_page}-{last_page or pdf.page_count}",
+            "page_count": pdf.page_count,
+            "chars": len(text),
+        }
         return out
+
     return _run(go)
 
 
@@ -231,67 +253,55 @@ def audit_batch(
     omitted to keep responses small; use audit_answer for a single row).
     Max 50 rows. Stops early if the API key is rejected.
     """
+
     def go() -> dict[str, Any]:
         try:
             lay = BatchLayout(layout)
         except ValueError:
-            raise ToolInputError(
-                "layout must be 'context_in_file' or 'shared_context'."
-            ) from None
+            raise ToolInputError("layout must be 'context_in_file' or 'shared_context'.") from None
         prov, mdl = _resolve(provider, model)
         ctx = shared_context
         if context_pdf_path:
             ctx = read_pdf(safe_path(context_pdf_path).read_bytes()).text()
         path = safe_path(table_path)
         rows = parse_batch(load_table(path.read_bytes(), path.name), lay, ctx)
-        hunter = _hunter(prov, mdl)
+        batch = run_batch(_hunter(prov, mdl), rows)
 
-        results: list[dict[str, Any]] = []
-        stopped = False
-        for row in rows:
-            item: dict[str, Any] = {"row": row.row}
-            if not row.ok:
-                item["skipped"] = "; ".join(row.problems)
-                results.append(item)
-                continue
-            for side, ans in (("A", row.answer), ("B", row.answer_b)):
-                if not ans or stopped:
-                    continue
-                try:
-                    rep = hunter.audit(source=row.source, question=row.question, answer=ans)
-                except HallucinationHunterError as exc:
-                    item[side] = _error(exc)
-                    if exc.detail.code.startswith("HH-AUTH"):
-                        stopped = True
-                    continue
-                entry = {"status": rep.status.value,
-                         "score": round(rep.faithfulness_score, 3),
-                         "contradicted": rep.contradicted_claims,
-                         "ungrounded": rep.ungrounded_claims,
-                         "hallucination_types": [t.value for t, v in rep.hallucination_summary().items() if v]}
-                bn = check_answer(ans, expected_language, row.source)
-                if bn.relevant and not bn.passed:
-                    entry["language_flags"] = bn.flags
-                item[side] = entry
-            if stopped and "A" not in item:
-                item["skipped"] = "Batch stopped: API key rejected."
-            results.append(item)
+        def side(rep: Any, err: Any, answer: str, source: str) -> dict[str, Any] | None:
+            if err is not None:
+                return {"error": {"code": err.code, "message": err.message}}
+            if rep is None:
+                return None
+            out: dict[str, Any] = {
+                "status": rep.status.value,
+                "score": round(rep.faithfulness_score, 3),
+                "contradicted": rep.contradicted_claims,
+                "ungrounded": rep.ungrounded_claims,
+                "unverified": rep.unverified_claims,
+                "hallucination_types": [
+                    t.value for t, v in rep.hallucination_summary().items() if v
+                ],
+            }
+            bn = check_answer(answer, expected_language, source)
+            if bn.relevant and not bn.passed:
+                out["language_flags"] = bn.flags
+            return out
 
-        scores = [r["A"]["score"] for r in results if isinstance(r.get("A"), dict) and "score" in r["A"]]
-        statuses = [r["A"].get("status") for r in results if isinstance(r.get("A"), dict)]
-        return {
-            "summary": {
-                "rows": len(results),
-                "audited": len(scores),
-                "avg_score": round(sum(scores) / len(scores), 3) if scores else None,
-                "pass": statuses.count("PASS"),
-                "warning": statuses.count("WARNING"),
-                "fail": statuses.count("FAIL"),
-                "stopped_early": stopped,
-                "row_limit": MAX_BATCH_ROWS,
-            },
-            "rows": results,
-        }
+        rows_out = []
+        for r in batch.rows:
+            item: dict[str, Any] = {"row": r.row}
+            if r.skipped:
+                item["skipped"] = r.skipped
+            a = side(r.report, r.error, r.answer, r.source)
+            if a:
+                item["A"] = a
+            if r.has_b:
+                b = side(r.report_b, r.error_b, r.answer_b, r.source)
+                if b:
+                    item["B"] = b
+            rows_out.append(item)
+        return {"summary": {**batch.summary(), "row_limit": MAX_BATCH_ROWS}, "rows": rows_out}
+
     return _run(go)
 
 
@@ -322,7 +332,7 @@ def list_providers() -> dict[str, Any]:
         "providers": {
             p: {
                 "models": list(PROVIDER_MODELS.get(p, {})),
-                "default_model": os.getenv(f"{p.upper()}_MODEL") or _DEFAULT_MODELS[p],
+                "default_model": os.getenv(f"{p.upper()}_MODEL") or PROVIDER_DEFAULT_MODELS[p],
                 "key_configured": bool(os.getenv(provider_env_key(p))),
             }
             for p in SUPPORTED_PROVIDERS
@@ -332,11 +342,7 @@ def list_providers() -> dict[str, Any]:
 
 def main() -> None:
     """Entry point for ``hallucination-hunter-mcp`` (stdio transport)."""
-    try:
-        from dotenv import load_dotenv
-        load_dotenv()
-    except ImportError:
-        pass
+    # .env is loaded when hallucination_hunter.pipeline is imported.
     server.run()
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hallucination-hunter"
-version = "0.1.0"
+version = "0.4.0"
 description = "Automated hallucination detection and faithfulness scoring for LLM outputs."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,15 +22,15 @@ classifiers = [
 dependencies = [
     "pydantic>=2.5.0",
     "python-dotenv>=1.0.0",
-    "google-generativeai>=0.8.0",
+    "google-genai>=1.0.0",
     "pypdf>=4.0.0",
     "openpyxl>=3.1.0",
 ]
 
 [project.optional-dependencies]
 ui = [
-    "streamlit>=1.40.0",
-    "pandas>=2.0.0",
+    "streamlit>=1.46.0",
+    "pandas>=2.1.0",
     "altair>=5.0.0",
 ]
 mcp = [
@@ -44,9 +44,9 @@ dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
     "pytest-mock>=3.12.0",
-    "ruff>=0.1.0",
-    "streamlit>=1.40.0",
-    "pandas>=2.0.0",
+    "ruff>=0.6",
+    "streamlit>=1.46.0",
+    "pandas>=2.1.0",
 ]
 
 [project.scripts]
@@ -71,8 +71,11 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "C4", "SIM"]
-ignore = ["E501"]
+ignore = [
+    "E501",   # long lines: prompts and HTML strings read better unwrapped
+    "UP042",  # (str, Enum) kept on purpose: StrEnum changes str() output used in reports
+]
 
 [tool.coverage.run]
-source = ["src/hallucination_hunter"]
+source = ["src/hallucination_hunter", "ui"]
 omit = ["*/tests/*"]

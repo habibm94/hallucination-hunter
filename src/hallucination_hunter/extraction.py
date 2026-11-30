@@ -7,6 +7,7 @@ verification stage.
 
 from __future__ import annotations
 
+from hallucination_hunter.prompts import DATA_RULES, fence
 from hallucination_hunter.providers.base import LLMProvider, ResponseParseError
 
 EXTRACTION_PROMPT = """You are a precise claim extractor. Break the given text into individual, atomic factual claims.
@@ -21,8 +22,11 @@ Rules:
 - If the text contains no verifiable claims, return an empty array.
 - Output ONLY a valid JSON array of strings. No explanation, no preamble, no markdown.
 
-TEXT:
+{rules}
+
+<text>
 {answer}
+</text>
 
 Output a JSON array like: ["claim 1", "claim 2", "claim 3"]"""
 
@@ -46,7 +50,7 @@ class ClaimExtractor:
         if not answer or not answer.strip():
             return []
 
-        prompt = EXTRACTION_PROMPT.format(answer=answer.strip())
+        prompt = EXTRACTION_PROMPT.format(rules=DATA_RULES, answer=fence(answer))
         response_text = self._provider.call(prompt)
 
         try:

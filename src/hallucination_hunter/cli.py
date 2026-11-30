@@ -1,123 +1,197 @@
 """Command-line interface for Hallucination Hunter.
 
-Supports two audit modes:
-    Single  — pass --source, --question, --answer inline.
-    Batch   — pass --input pointing to a JSON array file.
-
-Output is printed to stdout. Use --output to save a JSON report.
-
 Usage::
 
-    hallucination-hunter --input examples/golden_dataset.json
     hallucination-hunter --source "Paris is in France." \\
                          --question "Where is Paris?" \\
                          --answer "Paris is in Germany."
-    hallucination-hunter --input data.json --output report.json
+    hallucination-hunter --input examples/golden_dataset.json --output report.json
+
+``--input`` takes a JSON array of objects with ``source``, ``question`` and
+``answer`` keys. Provider and model default to ``LLM_PROVIDER`` and
+``<PROVIDER>_MODEL`` from the environment (or ``.env``), then built-ins.
+Exit code: 0 on success, 1 on usage / input errors, 2 if any audit FAILs.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
 
-from hallucination_hunter.models import AuditReport, Verdict
+from hallucination_hunter.batch import RowResult, run_batch
+from hallucination_hunter.errors import HallucinationHunterError
+from hallucination_hunter.ingest import BatchRow
+from hallucination_hunter.models import AuditReport, AuditStatus, Verdict
 from hallucination_hunter.pipeline import HallucinationHunter
-from hallucination_hunter.providers.gemini import DEFAULT_GEMINI_MODEL
+from hallucination_hunter.providers import SUPPORTED_PROVIDERS
 
 _SYMBOLS: dict[str, str] = {
     Verdict.ENTAIL.value: "✓",
     Verdict.CONTRADICT.value: "✗",
     Verdict.NEUTRAL.value: "~",
 }
+_BAR = "─" * 60
+
+
+def _version() -> str:
+    try:
+        return version("hallucination-hunter")
+    except PackageNotFoundError:  # running from a source checkout
+        return "dev"
 
 
 def _print_report(report: AuditReport) -> None:
-    """Render a single audit report to stdout."""
-    bar = "─" * 60
-    print(f"\n{bar}")
+    print(f"\n{_BAR}")
     print(f"  Status        {report.status.value}")
     print(f"  Faithfulness  {report.faithfulness_score:.3f}")
+    if report.answer_relevance_score is not None:
+        print(
+            f"  Relevance     answer {report.answer_relevance_score:.2f}  "
+            f"context {report.context_relevance_score or 0:.2f}"
+        )
     print(
-        f"  Claims        "
-        f"{report.supported_claims} supported  "
-        f"{report.contradicted_claims} contradicted  "
-        f"{report.ungrounded_claims} ungrounded"
+        f"  Claims        {report.supported_claims} supported  "
+        f"{report.contradicted_claims} contradicted  {report.ungrounded_claims} ungrounded"
     )
-    print(bar)
+    if report.unverified_claims:
+        print(f"  Warning       {report.unverified_claims} claim(s) could not be checked")
+    print(_BAR)
     for claim in report.claims:
-        sym = _SYMBOLS.get(claim.verdict.value, "?")
-        print(f"  [{sym}] {claim.verdict.value:<12} {claim.claim}")
+        print(
+            f"  [{_SYMBOLS.get(claim.verdict.value, '?')}] {claim.verdict.value:<12} {claim.claim}"
+        )
         if claim.source_evidence:
             ev = claim.source_evidence
-            if len(ev) > 80:
-                ev = ev[:77] + "…"
-            print(f"       Evidence: {ev!r}")
-    print(f"{bar}\n")
+            print(f"       Evidence: {(ev[:77] + '…') if len(ev) > 80 else ev!r}")
+    print(f"{_BAR}\n")
 
 
-def main() -> None:
-    """Entry point registered as the ``hallucination-hunter`` script."""
-    parser = argparse.ArgumentParser(
+def _load_rows(path: str) -> list[BatchRow]:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, list):
+        raise ValueError("The input file must be a JSON array.")
+    rows = []
+    for i, ex in enumerate(data, 1):
+        missing = [k for k in ("source", "question", "answer") if not str(ex.get(k, "")).strip()]
+        rows.append(
+            BatchRow(
+                i,
+                str(ex.get("source", "")),
+                str(ex.get("question", "")),
+                str(ex.get("answer", "")),
+                problems=[f"missing {', '.join(missing)}"] if missing else [],
+            )
+        )
+    return rows
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
         prog="hallucination-hunter",
         description="Automated hallucination detection for LLM outputs.",
     )
-    parser.add_argument("--input", metavar="FILE", help="JSON batch file to audit.")
-    parser.add_argument("--source", metavar="TEXT", help="Source document (single mode).")
-    parser.add_argument("--question", metavar="TEXT", help="Question asked of the LLM.")
-    parser.add_argument("--answer", metavar="TEXT", help="LLM answer to audit.")
-    parser.add_argument("--provider", default="gemini", metavar="NAME")
-    parser.add_argument("--model", default=DEFAULT_GEMINI_MODEL, metavar="ID")
-    parser.add_argument("--output", metavar="FILE", help="Save JSON report to file.")
-    parser.add_argument("--api-key", default=None, metavar="KEY")
-    args = parser.parse_args()
+    p.add_argument("--input", metavar="FILE", help="JSON batch file to audit.")
+    p.add_argument("--source", metavar="TEXT", help="Source document (single mode).")
+    p.add_argument("--question", metavar="TEXT", help="Question asked of the LLM.")
+    p.add_argument("--answer", metavar="TEXT", help="LLM answer to audit.")
+    p.add_argument(
+        "--provider",
+        default=os.getenv("LLM_PROVIDER", "gemini"),
+        choices=SUPPORTED_PROVIDERS,
+        metavar="NAME",
+        help=f"One of: {', '.join(SUPPORTED_PROVIDERS)}.",
+    )
+    p.add_argument("--model", default=None, metavar="ID", help="Model id (default per provider).")
+    p.add_argument("--output", metavar="FILE", help="Save JSON report to file.")
+    p.add_argument(
+        "--api-key",
+        default=None,
+        metavar="KEY",
+        help="Prefer the provider's env var; keys on the command line end up in shell history.",
+    )
+    p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
+    return p
 
-    print(f"\nHallucination Hunter  v0.1.0")
-    print(f"Provider: {args.provider}  Model: {args.model}\n")
 
+def _save(path: str, data: object) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+    print(f"Saved to {path}")
+
+
+def _run_batch_file(hunter: HallucinationHunter, path: str, output: str | None) -> int:
     try:
-        hunter = HallucinationHunter(
-            api_key=args.api_key,
-            provider=args.provider,
-            model=args.model,
-        )
-    except Exception as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
+        rows = _load_rows(path)
+    except (OSError, ValueError) as exc:
+        print(f"Error: could not read {path}: {exc}", file=sys.stderr)
+        return 1
+    result = run_batch(hunter, rows, lambda d, t, label: print(f"  [{d}/{t}] {label}", flush=True))
+    s = result.summary()
+    print(
+        f"\nBatch complete: {s['audited']}/{s['rows']} audited · PASS {s['pass']} · "
+        f"WARNING {s['warning']} · FAIL {s['fail']} · errors {s['errors']} · skipped {s['skipped']}"
+    )
+    for r in result.rows:
+        if r.error:
+            print(f"  Row {r.row}: [{r.error.code}] {r.error.message}", file=sys.stderr)
+    if output:
+        _save(output, [_row_json(r) for r in result.rows])
+    return 2 if s["fail"] else 0
 
-    if args.input:
-        try:
-            reports = hunter.audit_from_file(args.input)
-        except FileNotFoundError:
-            print(f"File not found: {args.input}", file=sys.stderr)
-            sys.exit(1)
 
-        pass_c = sum(1 for r in reports if r.status.value == "PASS")
-        warn_c = sum(1 for r in reports if r.status.value == "WARNING")
-        fail_c = sum(1 for r in reports if r.status.value == "FAIL")
-        print(f"Batch complete: {len(reports)} audits — PASS {pass_c}  WARNING {warn_c}  FAIL {fail_c}\n")
+def _row_json(r: RowResult) -> dict[str, object]:
+    out: dict[str, object] = {"row": r.row}
+    if r.report:
+        out.update(r.report.to_dict())
+    if r.error:
+        out["error"] = r.error.to_dict()
+    if r.skipped:
+        out["skipped"] = r.skipped
+    return out
 
-        if args.output:
-            with open(args.output, "w", encoding="utf-8") as fh:
-                json.dump([r.to_dict() for r in reports], fh, indent=2)
-            print(f"Saved to {args.output}")
 
-    elif args.source and args.question and args.answer:
+def _run_single(hunter: HallucinationHunter, args: argparse.Namespace) -> int:
+    try:
         report = hunter.audit(
             source=args.source,
             question=args.question,
             answer=args.answer,
             progress_callback=lambda msg: print(f"  → {msg}", flush=True),
         )
-        _print_report(report)
-        if args.output:
-            with open(args.output, "w", encoding="utf-8") as fh:
-                json.dump(report.to_dict(), fh, indent=2)
-            print(f"Saved to {args.output}")
-    else:
+    except HallucinationHunterError as exc:
+        d = exc.detail
+        print(f"Error: [{d.code}] {d.message}\n  {d.suggestion}", file=sys.stderr)
+        return 1
+    _print_report(report)
+    if args.output:
+        _save(args.output, report.to_dict())
+    return 2 if report.status is AuditStatus.FAIL else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point registered as the ``hallucination-hunter`` script.
+
+    ``.env`` is loaded when :mod:`hallucination_hunter.pipeline` is imported.
+    """
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if not args.input and not (args.source and args.question and args.answer):
         parser.print_help()
-        sys.exit(1)
+        return 1
+    try:
+        hunter = HallucinationHunter(api_key=args.api_key, provider=args.provider, model=args.model)
+    except HallucinationHunterError as exc:
+        print(f"Error: [{exc.detail.code}] {exc.detail.message}", file=sys.stderr)
+        return 1
+    print(f"\nHallucination Hunter {_version()}  ·  {args.provider} / {hunter.model_name}\n")
+    if args.input:
+        return _run_batch_file(hunter, args.input, args.output)
+    return _run_single(hunter, args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

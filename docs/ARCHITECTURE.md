@@ -2,99 +2,99 @@
 
 ## Design principles
 
-1. **Provider-agnostic core.** No file outside `providers/` imports any
-   third-party SDK. Adding a new LLM vendor is a contained change.
-2. **Pure domain models.** `models.py` has no I/O and no external
-   dependencies beyond Pydantic. It is fully unit-testable.
-3. **Failure-safe verification.** Parse errors and unknown verdicts fall
-   back to NEUTRAL rather than raising. A single bad response cannot
-   crash a batch audit.
-4. **Lightweight runtime.** No local model weights, no GPU dependency.
-   Memory footprint is dominated by the Streamlit baseline (~150 MB).
-5. **Test-first.** Every service has unit coverage. Integration tests use
-   a `FakeProvider` to exercise the full pipeline without network calls.
+1. **Provider-agnostic core.** Only `providers/` imports LLM SDKs. Adding a
+   vendor is one small file; retry, back-off and error mapping are inherited
+   from `LLMProvider`.
+2. **Pure domain models.** `models.py` has no I/O and depends only on Pydantic.
+3. **No silent failures.** A claim the judge could not check is marked
+   `verified=False` and surfaced in every report. Relevance and taxonomy are
+   informational and non-fatal; their failure never fails an audit.
+4. **Untrusted input stays data.** Every judge prompt wraps user text in
+   data tags (`prompts.fence`) and tells the model to ignore instructions
+   inside them.
+5. **One implementation per job.** The UI, MCP server and CLI share one
+   batch runner (`batch.py`) and one ingestion module (`ingest.py`).
+6. **Test-first, offline.** Every module, the Streamlit UI (AppTest) and the
+   MCP protocol (real stdio client) are tested with a fake provider.
 
 ## Module map
 
 ```
-              ┌────────────────────────────────────────┐
-              │              cli.py                    │
-              │   argparse  +  load_dotenv  +  main    │
-              └──────────────────┬─────────────────────┘
-                                 │
-                    ┌────────────▼────────────┐
-                    │       pipeline.py       │
-                    │   HallucinationHunter   │
-                    └────┬──────────┬─────────┘
-                         │          │
-        ┌────────────────┘          └─────────────────┐
-        │                                              │
-┌───────▼──────────┐  ┌──────────────────┐  ┌─────────▼────────┐
-│  extraction.py   │  │   metrics.py     │  │ verification.py  │
-│ ClaimExtractor   │  │  MetricsEngine   │  │   NLIVerifier    │
-└───────┬──────────┘  └──────────────────┘  └─────────┬────────┘
-        │                                              │
-        └──────────────────┐         ┌────────────────┘
-                           │         │
-                  ┌────────▼─────────▼─────────┐
-                  │       providers/           │
-                  │   ┌─────────┐  ┌────────┐  │
-                  │   │  base   │  │ gemini │  │
-                  │   └─────────┘  └────────┘  │
-                  └────────────────────────────┘
-                              │
-                              ▼
-                       ┌──────────────┐
-                       │  models.py   │
-                       │   (no I/O)   │
-                       └──────────────┘
+   app.py (Streamlit)          mcp_server.py (MCP tools)        cli.py
+        │ ui/*                         │                          │
+        └──────────────┬───────────────┴──────────────┬───────────┘
+                       │                              │
+                  ingest.py  ──────────────▶  batch.py (run_batch)
+           (PDF, XLSX, CSV, Sheets,                   │
+            validation, limits)                       ▼
+                                          pipeline.py  HallucinationHunter
+                                                      │
+              ┌───────────────┬───────────────┬──────┴────────┬───────────────┐
+              ▼               ▼               ▼               ▼               ▼
+        extraction.py  verification.py   taxonomy.py    relevance.py     metrics.py
+        (claims)       (per claim)       (types)        (triad 2-3)      (scores)
+              └───────────────┴───────┬───────┴───────────────┘
+                                      ▼
+                         prompts.py (injection guard)
+                                      ▼
+                 providers/  base.py (retry, back-off, error mapping)
+                 gemini · openai (+ OpenAI-compatible: grok, groq) · anthropic
+
+   bengali.py  rule-based language checks (no LLM), used by UI, MCP
+   models.py   AuditReport, ClaimResult, ... (no I/O)
+   errors.py   typed errors with stable HH-* codes
 ```
 
-## Data flow
+## Data flow of one audit
 
-A single audit request flows through the pipeline as follows:
+1. `HallucinationHunter.audit(source, question, answer)` validates input lengths.
+2. **Extraction**: one call splits the answer into atomic claims, in the
+   answer's own language.
+3. **Verification**: one call per claim (ENTAIL / CONTRADICT / NEUTRAL with a
+   verbatim evidence quote). Calls run in a thread pool
+   (`HH_MAX_WORKERS`, default 4). **Relevance** is scored in the same pool.
+4. **Taxonomy**: one call per non-ENTAIL claim, also in parallel.
+5. **Metrics**: faithfulness = mean claim score; status from thresholds
+   (PASS ≥ 0.85, WARNING ≥ 0.50).
 
-1. **`pipeline.HallucinationHunter.audit()`** receives `(source, question, answer)`.
-2. The pipeline calls **`ClaimExtractor.extract(answer)`**, which prompts
-   the provider to decompose the answer into a list of atomic claims.
-3. For each claim, **`NLIVerifier.verify(claim, source)`** prompts the
-   provider for an entailment classification and parses the response into
-   a `ClaimResult`.
-4. **`MetricsEngine.build_report()`** computes faithfulness, derives the
-   pass/warning/fail status, and assembles an `AuditReport`.
-5. The CLI or UI consumes `AuditReport.to_dict()` for serialization or
-   rendering.
+LLM calls per audit: `1 + claims + failed claims + 1`.
 
-## Adding a new provider
+## Adding a provider
 
-1. Create `src/hallucination_hunter/providers/<name>.py`.
-2. Subclass `LLMProvider` and implement `name` and `call()`.
-3. Register the class in `_PROVIDER_REGISTRY` inside
-   `src/hallucination_hunter/providers/__init__.py`.
-4. Add unit tests using the `FakeProvider` pattern from `conftest.py`.
+1. Create `providers/<name>.py`. Subclass `LLMProvider` (or
+   `OpenAICompatibleProvider` and just set `base_url`).
+2. Implement `name` and `_send(prompt) -> str`; optionally `_error_kind(exc)`
+   to map SDK exceptions to `"auth"` / `"rate"`.
+3. Register it in `providers/__init__.py` (`_REGISTRY`, `PROVIDER_MODELS`,
+   `PROVIDER_DEFAULT_MODELS`) and its key in `pipeline.PROVIDER_ENV_KEYS`.
 
-No other module needs to change.
+## Limits
 
-## Resource budget
+| Limit | Value | Where |
+|-------|-------|-------|
+| Source / question / answer | 10,000 / 1,000 / 5,000 chars | `errors.py` |
+| PDF | 10 MB, 200 pages | `ingest.py` |
+| Batch file | 5 MB, 50 rows | `ingest.py` |
+| Parallel judge calls | 4 (env `HH_MAX_WORKERS`) | `pipeline.py` |
 
-| Resource | Budget |
-|---|---|
-| RAM (CLI) | < 100 MB |
-| RAM (Streamlit UI, planned) | < 250 MB |
-| Disk (installed) | < 100 MB |
-| Network per audit | ~10 KB request, ~5 KB response per LLM call |
-| LLM calls per audit | 1 (extraction) + N (verification, where N = claim count) |
+## Known limits
+
+- Batch runs are synchronous inside a Streamlit session; there is no
+  in-app cancel (the browser's Stop button ends the run).
+- Bengali register detection uses high-precision word lists; it can miss
+  rare forms but should rarely flag correct text.
 
 ## Security model
 
-- API keys are read from environment variables or `.env` files. They are
-  never persisted to disk by the application.
-- The planned UI will store user-supplied keys in Streamlit's
-  `session_state`, which lives only in the running process and is cleared
-  when the browser tab closes.
-- Audit inputs (source, question, answer) are sent to the configured
-  provider for inference. Users should not paste credentials, PII, or
-  sensitive data into audit fields unless their provider's data-handling
-  policy is acceptable.
-- The `.gitignore` excludes `.env`, `*.key`, and Streamlit secrets files
-  from version control.
+- **Keys.** Web UI: typed per session into `st.session_state`, never written to
+  disk. CLI / MCP: read from environment variables or `.env` (git-ignored).
+  The MCP server never accepts a key as a tool argument and never returns one.
+- **Data.** Audit inputs are sent to the chosen provider. Do not paste
+  credentials or personal data unless that provider's data policy is acceptable.
+- **Uploads.** Processed in memory, size-capped, spreadsheet formulas never
+  evaluated, CSV exports guarded against formula injection.
+- **Network.** The only URL the app fetches itself is a validated
+  `https://docs.google.com/spreadsheets/...` export link.
+- **MCP files.** Readable only inside `HH_MCP_ROOT`, only `.pdf/.xlsx/.csv`;
+  traversal and symlink escapes are rejected.
+- **Prompt injection.** See design principle 4.

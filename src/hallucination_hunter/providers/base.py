@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from abc import ABC, abstractmethod
 from typing import Any
-
 
 # ---------------------------------------------------------------------------
 # Exceptions
@@ -58,24 +58,71 @@ class LLMProvider(ABC):
         self.api_key = api_key
         self.model = model
 
-    @abstractmethod
+    # Retry policy, shared by every provider. Subclasses may override.
+    request_delay_s: float = 0.5  # pause after each success (free-tier pacing)
+    max_retries: int = 3
+    retry_base_s: float = 5.0  # back-off: 5 s, 10 s, ...
+
     def call(self, prompt: str) -> str:
-        """Send a prompt to the provider and return the raw text response.
+        """Send a prompt and return the raw text response (expected JSON).
 
-        The response is expected to be valid JSON. Implementations are
-        responsible for retry logic and rate-limit handling.
-
-        Args:
-            prompt: Complete prompt string.
-
-        Returns:
-            Model's text output.
+        Retries rate-limit errors with exponential back-off, maps provider
+        SDK errors to this module's exceptions, and paces requests.
 
         Raises:
             AuthenticationError: If credentials are rejected by the API.
-            RateLimitError: If rate limits are exhausted after all retries.
+            RateLimitError: If rate limits persist after all retries.
             ProviderError: For all other provider-side errors.
         """
+        for attempt in range(self.max_retries):
+            try:
+                text = self._send(prompt)
+            except ProviderError:
+                raise
+            except Exception as exc:
+                kind = self._error_kind(exc)
+                if kind == "auth":
+                    raise AuthenticationError(
+                        f"{self.name} rejected the API key. Check it and try again."
+                    ) from exc
+                if kind == "rate":
+                    if attempt < self.max_retries - 1:
+                        time.sleep(self.retry_base_s * (2**attempt))
+                        continue
+                    raise RateLimitError(
+                        f"{self.name} rate limit persisted after {self.max_retries} attempts."
+                    ) from exc
+                raise ProviderError(f"{self.name} call failed: {exc}") from exc
+            if self.request_delay_s:
+                time.sleep(self.request_delay_s)
+            return text or ""
+        raise ProviderError("Unexpected exit from retry loop.")  # pragma: no cover
+
+    @abstractmethod
+    def _send(self, prompt: str) -> str:
+        """Perform one API request and return the text. May raise SDK errors."""
+
+    def _error_kind(self, exc: Exception) -> str | None:
+        """Classify an SDK exception as ``"auth"``, ``"rate"`` or ``None``."""
+        msg = str(exc).lower()
+        if any(
+            t in msg
+            for t in (
+                "401",
+                "403",
+                "api key not valid",
+                "invalid api key",
+                "invalid_api_key",
+                "unauthorized",
+                "permission_denied",
+            )
+        ):
+            return "auth"
+        if any(
+            t in msg for t in ("429", "rate limit", "rate_limit", "quota", "resource_exhausted")
+        ):
+            return "rate"
+        return None
 
     @property
     @abstractmethod
@@ -117,6 +164,4 @@ class LLMProvider(ABC):
             except json.JSONDecodeError:
                 pass
 
-        raise ResponseParseError(
-            f"Could not parse JSON from model response: {text[:300]!r}"
-        )
+        raise ResponseParseError(f"Could not parse JSON from model response: {text[:300]!r}")

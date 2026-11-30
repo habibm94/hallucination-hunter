@@ -1,4 +1,4 @@
-﻿"""Structured error system for Hallucination Hunter."""
+"""Structured error system for Hallucination Hunter."""
 
 from __future__ import annotations
 
@@ -36,14 +36,6 @@ class ErrorDetail:
             "retry_safe": self.retry_safe,
             "context": self.context,
         }
-
-    def display_text(self) -> str:
-        retry_hint = "Retry-safe: yes" if self.retry_safe else "Retry-safe: no"
-        return (
-            f"**{self.code}** - {self.message}\n\n"
-            f"*Suggestion:* {self.suggestion}\n\n"
-            f"*{retry_hint}*"
-        )
 
 
 class HallucinationHunterError(Exception):
@@ -114,8 +106,7 @@ _CATALOG: dict[str, tuple[ErrorCategory, str, str, bool]] = {
     "HH-INPUT-001": (
         ErrorCategory.INPUT,
         "Source context is empty.",
-        "Paste a document, article, or knowledge-base text into the "
-        "Source Context field.",
+        "Paste a document, article, or knowledge-base text into the Source Context field.",
         False,
     ),
     "HH-INPUT-002": (
@@ -127,10 +118,8 @@ _CATALOG: dict[str, tuple[ErrorCategory, str, str, bool]] = {
     ),
     "HH-INPUT-003": (
         ErrorCategory.INPUT,
-        "Input appears to be gibberish (repeated characters or no "
-        "recognisable content).",
-        "Provide real text. Random characters or single repeated "
-        "characters cannot be audited.",
+        "Input appears to be gibberish (repeated characters or no recognisable content).",
+        "Provide real text. Random characters or single repeated characters cannot be audited.",
         False,
     ),
     "HH-INPUT-004": (
@@ -207,9 +196,7 @@ def make_error(
     message_override: str | None = None,
 ) -> ErrorDetail:
     if code not in _CATALOG:
-        raise KeyError(
-            f"Unknown error code {code!r}. Add it to errors._CATALOG."
-        )
+        raise KeyError(f"Unknown error code {code!r}. Add it to errors._CATALOG.")
     category, default_message, suggestion, retry_safe = _CATALOG[code]
     return ErrorDetail(
         code=code,
@@ -319,7 +306,14 @@ def _is_pure_gibberish(text: str) -> bool:
         if unique_ratio < 0.20:
             return True
 
-    if not any(c.isalnum() for c in stripped):
-        return True
+    return not any(c.isalnum() for c in stripped)
 
-    return False
+
+def to_error_detail(exc: BaseException) -> ErrorDetail:
+    """Structured detail for any exception (unknown ones become HH-INTERNAL-001)."""
+    if isinstance(exc, HallucinationHunterError):
+        return exc.detail
+    return make_error(
+        "HH-INTERNAL-001",
+        context={"exc_type": type(exc).__name__, "underlying": str(exc)},
+    )

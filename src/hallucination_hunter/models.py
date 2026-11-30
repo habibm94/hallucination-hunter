@@ -1,4 +1,4 @@
-﻿"""Domain models for hallucination audit reports.
+"""Domain models for hallucination audit reports.
 
 All models use Pydantic v2 for runtime validation and serialisation.
 These types are the shared vocabulary of the entire evaluation pipeline.
@@ -23,7 +23,7 @@ class Verdict(str, Enum):
 class AuditStatus(str, Enum):
     """Overall faithfulness classification for a complete audit."""
 
-    PASS = "PASS"
+    PASS = "PASS"  # nosec B105 - a status value, not a password
     WARNING = "WARNING"
     FAIL = "FAIL"
 
@@ -43,14 +43,6 @@ class HallucinationType(str, Enum):
     LOGICAL = "LOGICAL"
 
 
-DETAIL_TYPES: frozenset[HallucinationType] = frozenset({
-    HallucinationType.ENTITY,
-    HallucinationType.TEMPORAL,
-    HallucinationType.NUMERIC,
-    HallucinationType.CITATION,
-})
-
-
 VERDICT_SCORES: dict[Verdict, float] = {
     Verdict.ENTAIL: 1.0,
     Verdict.NEUTRAL: 0.5,
@@ -59,6 +51,10 @@ VERDICT_SCORES: dict[Verdict, float] = {
 
 PASS_THRESHOLD = 0.85
 WARNING_THRESHOLD = 0.50
+
+
+def _round(value: float | None) -> float | None:
+    return None if value is None else round(value, 3)
 
 
 class HallucinationTag(BaseModel):
@@ -80,6 +76,9 @@ class ClaimResult(BaseModel):
     score: float = Field(..., ge=0.0, le=1.0)
     source_evidence: str = ""
     hallucination_tags: list[HallucinationTag] = Field(default_factory=list)
+    # False when the judge's output could not be parsed. The claim then
+    # counts as NEUTRAL, so the report must say it was not really checked.
+    verified: bool = True
 
 
 class AuditReport(BaseModel):
@@ -92,8 +91,9 @@ class AuditReport(BaseModel):
     answer: str
     claims: list[ClaimResult] = Field(default_factory=list)
     faithfulness_score: float = Field(default=0.0, ge=0.0, le=1.0)
-    answer_relevancy_score: float = Field(default=0.0, ge=0.0, le=1.0)
-    context_precision_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    # RAG Triad legs 2 and 3. None = not measured (judge call failed).
+    answer_relevance_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    context_relevance_score: float | None = Field(default=None, ge=0.0, le=1.0)
     status: AuditStatus = AuditStatus.FAIL
 
     @property
@@ -112,11 +112,13 @@ class AuditReport(BaseModel):
     def ungrounded_claims(self) -> int:
         return sum(1 for c in self.claims if c.verdict == Verdict.NEUTRAL)
 
+    @property
+    def unverified_claims(self) -> int:
+        return sum(1 for c in self.claims if not c.verified)
+
     def hallucination_summary(self) -> dict[HallucinationType, list[str]]:
         """Aggregate hallucination tags across all claims."""
-        summary: dict[HallucinationType, list[str]] = {
-            t: [] for t in HallucinationType
-        }
+        summary: dict[HallucinationType, list[str]] = {t: [] for t in HallucinationType}
         for claim in self.claims:
             for tag in claim.hallucination_tags:
                 summary[tag.type].append(tag.explanation)
@@ -127,17 +129,17 @@ class AuditReport(BaseModel):
         return {
             "status": self.status.value,
             "faithfulness_score": round(self.faithfulness_score, 3),
-            "answer_relevancy_score": round(self.answer_relevancy_score, 3),
-            "context_precision_score": round(self.context_precision_score, 3),
+            "answer_relevance_score": _round(self.answer_relevance_score),
+            "context_relevance_score": _round(self.context_relevance_score),
             "summary": {
                 "total_claims": self.total_claims,
                 "supported": self.supported_claims,
                 "contradicted": self.contradicted_claims,
                 "ungrounded": self.ungrounded_claims,
+                "unverified": self.unverified_claims,
             },
             "hallucinations": {
-                t.value: explanations
-                for t, explanations in self.hallucination_summary().items()
+                t.value: explanations for t, explanations in self.hallucination_summary().items()
             },
             "claims": [
                 {
@@ -145,6 +147,7 @@ class AuditReport(BaseModel):
                     "verdict": c.verdict.value,
                     "score": c.score,
                     "source_evidence": c.source_evidence,
+                    "verified": c.verified,
                     "hallucination_tags": [
                         {"type": tag.type.value, "explanation": tag.explanation}
                         for tag in c.hallucination_tags

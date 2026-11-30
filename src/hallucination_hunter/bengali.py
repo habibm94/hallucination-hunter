@@ -36,21 +36,95 @@ _DIGIT_MAP = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 # --- Register markers (high-precision forms only) ------------------------
 _SADHU_WORDS = {
-    "তাহা", "তাহার", "তাহাকে", "তাহাদের", "তাহারা", "যাহা", "যাহার", "যাহাকে",
-    "যাহারা", "ইহা", "ইহার", "ইহাকে", "ইহারা", "উহা", "উহার", "কাহার", "কাহাকে",
-    "কেহ", "হইয়া", "হইতে", "হইবে", "হইল", "হইলে", "হইয়াছে", "হইয়াছিল",
-    "হইতেছে", "লইয়া", "সহিত", "নিকট", "করিয়া", "করিতে", "করিবে", "করিল",
-    "করিলে", "দিয়া", "যাইয়া", "আসিয়া", "বলিয়া", "দেখিয়া", "থাকিয়া",
-    "ফিরিয়া", "গিয়া", "খাইয়া", "পাইয়া", "চাহিয়া", "রাখিয়া", "লিখিয়া",
-    "পড়িয়া", "শুনিয়া", "ধরিয়া", "ছাড়িয়া", "উঠিয়া", "বসিয়া",
+    "তাহা",
+    "তাহার",
+    "তাহাকে",
+    "তাহাদের",
+    "তাহারা",
+    "যাহা",
+    "যাহার",
+    "যাহাকে",
+    "যাহারা",
+    "ইহা",
+    "ইহার",
+    "ইহাকে",
+    "ইহারা",
+    "উহা",
+    "উহার",
+    "কাহার",
+    "কাহাকে",
+    "কেহ",
+    "হইয়া",
+    "হইতে",
+    "হইবে",
+    "হইল",
+    "হইলে",
+    "হইয়াছে",
+    "হইয়াছিল",
+    "হইতেছে",
+    "লইয়া",
+    "সহিত",
+    "নিকট",
+    "করিয়া",
+    "করিতে",
+    "করিবে",
+    "করিল",
+    "করিলে",
+    "দিয়া",
+    "যাইয়া",
+    "আসিয়া",
+    "বলিয়া",
+    "দেখিয়া",
+    "থাকিয়া",
+    "ফিরিয়া",
+    "গিয়া",
+    "খাইয়া",
+    "পাইয়া",
+    "চাহিয়া",
+    "রাখিয়া",
+    "লিখিয়া",
+    "পড়িয়া",
+    "শুনিয়া",
+    "ধরিয়া",
+    "ছাড়িয়া",
+    "উঠিয়া",
+    "বসিয়া",
 }
 _SADHU_SUFFIX = re.compile(r"(?:িয়াছ|িতেছ|ইয়াছ|ইতেছ)[ঀ-৿]*$")
 
 _CHOLITO_WORDS = {
-    "তার", "তাকে", "তাদের", "তারা", "যার", "যাকে", "যারা", "এটা", "ওটা",
-    "এটি", "ওটি", "হয়ে", "হতে", "হবে", "হলো", "হল", "হলে", "হয়েছে",
-    "হয়েছিল", "হচ্ছে", "নিয়ে", "সাথে", "কাছে", "করতে", "করবে",
-    "করল", "করলো", "করলে", "দিয়ে", "গিয়ে", "এসে", "থেকে",
+    "তার",
+    "তাকে",
+    "তাদের",
+    "তারা",
+    "যার",
+    "যাকে",
+    "যারা",
+    "এটা",
+    "ওটা",
+    "এটি",
+    "ওটি",
+    "হয়ে",
+    "হতে",
+    "হবে",
+    "হলো",
+    "হল",
+    "হলে",
+    "হয়েছে",
+    "হয়েছিল",
+    "হচ্ছে",
+    "নিয়ে",
+    "সাথে",
+    "কাছে",
+    "করতে",
+    "করবে",
+    "করল",
+    "করলো",
+    "করলে",
+    "দিয়ে",
+    "গিয়ে",
+    "এসে",
+    "থেকে",
     # Not listed: present-tense forms such as করে / বলে / দেখে, which are
     # identical in both registers and would cause false drift flags.
 }
@@ -74,7 +148,7 @@ class Register(str, Enum):
 @dataclass
 class BengaliReport:
     language: Language
-    bengali_ratio: float                    # Bengali letters / (Bengali + Latin)
+    bengali_ratio: float  # Bengali letters / (Bengali + Latin)
     expected: Language | None = None
     english_words: list[str] = field(default_factory=list)
     acronyms: list[str] = field(default_factory=list)
@@ -161,8 +235,11 @@ def _parse_expected(expected: str | Language | None) -> Language | None:
         return expected
     v = str(expected).strip().lower()
     return {
-        "bn": Language.BENGALI, "bengali": Language.BENGALI, "bangla": Language.BENGALI,
-        "en": Language.ENGLISH, "english": Language.ENGLISH,
+        "bn": Language.BENGALI,
+        "bengali": Language.BENGALI,
+        "bangla": Language.BENGALI,
+        "en": Language.ENGLISH,
+        "english": Language.ENGLISH,
     }.get(v)  # "auto" / unknown -> None
 
 
@@ -186,10 +263,16 @@ def check_text(text: str, expected: str | Language | None = None) -> BengaliRepo
     as_d = len(ASCII_DIGIT.findall(text))
 
     rep = BengaliReport(
-        language=lang, bengali_ratio=round(ratio, 3), expected=exp,
-        english_words=english, acronyms=acronyms, register=reg,
-        sadhu_markers=sadhu, cholito_markers=cholito,
-        bengali_digits=bn_d, ascii_digits=as_d,
+        language=lang,
+        bengali_ratio=round(ratio, 3),
+        expected=exp,
+        english_words=english,
+        acronyms=acronyms,
+        register=reg,
+        sadhu_markers=sadhu,
+        cholito_markers=cholito,
+        bengali_digits=bn_d,
+        ascii_digits=as_d,
     )
 
     if exp is Language.BENGALI:
@@ -225,6 +308,10 @@ def check_answer(
         if src_lang in (Language.BENGALI, Language.ENGLISH):
             # Auto mode only enforces Bengali: an English answer to a Bengali
             # source is a legitimate cross-lingual case, so it is not flagged.
-            exp = Language.BENGALI if src_lang is Language.BENGALI and \
-                detect_language(answer)[0] is not Language.ENGLISH else None
+            exp = (
+                Language.BENGALI
+                if src_lang is Language.BENGALI
+                and detect_language(answer)[0] is not Language.ENGLISH
+                else None
+            )
     return check_text(answer, exp)

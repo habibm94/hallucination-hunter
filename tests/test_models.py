@@ -10,11 +10,11 @@ import pytest
 from pydantic import ValidationError
 
 from hallucination_hunter.models import (
+    VERDICT_SCORES,
     AuditReport,
     AuditStatus,
     ClaimResult,
     Verdict,
-    VERDICT_SCORES,
 )
 
 
@@ -56,14 +56,16 @@ class TestClaimResult:
 
     def test_immutable(self):
         r = ClaimResult(claim="x", verdict=Verdict.NEUTRAL, score=0.5)
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             r.claim = "y"  # type: ignore[misc]
 
 
 class TestAuditReportProperties:
     def test_counts(self, entail_result, contradict_result, neutral_result):
         report = AuditReport(
-            source="s", question="q", answer="a",
+            source="s",
+            question="q",
+            answer="a",
             claims=[entail_result, contradict_result, neutral_result],
             faithfulness_score=0.5,
             status=AuditStatus.WARNING,
@@ -75,7 +77,9 @@ class TestAuditReportProperties:
 
     def test_to_dict_has_required_keys(self, entail_result):
         report = AuditReport(
-            source="s", question="q", answer="a",
+            source="s",
+            question="q",
+            answer="a",
             claims=[entail_result],
             faithfulness_score=1.0,
             status=AuditStatus.PASS,
@@ -86,7 +90,9 @@ class TestAuditReportProperties:
 
     def test_to_dict_rounds_to_three_decimals(self):
         report = AuditReport(
-            source="s", question="q", answer="a",
+            source="s",
+            question="q",
+            answer="a",
             faithfulness_score=0.666666,
             status=AuditStatus.WARNING,
         )
@@ -94,7 +100,9 @@ class TestAuditReportProperties:
 
     def test_empty_claims(self):
         report = AuditReport(
-            source="s", question="q", answer="a",
+            source="s",
+            question="q",
+            answer="a",
             faithfulness_score=0.0,
             status=AuditStatus.FAIL,
         )

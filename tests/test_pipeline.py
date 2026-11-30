@@ -1,9 +1,10 @@
-﻿"""Integration tests for the metrics engine and end-to-end pipeline."""
+"""Integration tests for the metrics engine and end-to-end pipeline."""
 
 from __future__ import annotations
 
 import pytest
 
+from hallucination_hunter.errors import InputError
 from hallucination_hunter.metrics import MetricsEngine
 from hallucination_hunter.models import (
     VERDICT_SCORES,
@@ -11,7 +12,6 @@ from hallucination_hunter.models import (
     ClaimResult,
     Verdict,
 )
-from hallucination_hunter.errors import InputError
 from hallucination_hunter.pipeline import HallucinationHunter
 
 
@@ -34,8 +34,8 @@ class TestMetricsEngine:
 
     def test_mixed_score_averages_correctly(self) -> None:
         claims = [
-            _claim(Verdict.ENTAIL),      # 1.0
-            _claim(Verdict.NEUTRAL),     # 0.5
+            _claim(Verdict.ENTAIL),  # 1.0
+            _claim(Verdict.NEUTRAL),  # 0.5
             _claim(Verdict.CONTRADICT),  # 0.0
         ]
         assert MetricsEngine.faithfulness(claims) == pytest.approx(0.5)
@@ -128,7 +128,7 @@ class TestPipelineIntegration:
             answer="X is in Paris, built in 1889, and has 7M visitors.",
         )
 
-        # (1.0 + 1.0 + 0.5) / 3 â‰ˆ 0.833
+        # (1.0 + 1.0 + 0.5) / 3 ≈ 0.833
         assert report.faithfulness_score == pytest.approx(0.833, abs=0.001)
         assert report.status == AuditStatus.WARNING
         assert report.ungrounded_claims == 1
@@ -146,15 +146,28 @@ class TestPipelineIntegration:
         hunter = HallucinationHunter(_provider_instance=provider)
 
         examples = [
-            {"source": "This is a valid grounding document for the first test example.", "question": "What is the first example?", "answer": "This is the first answer."},
-            {"source": "This is a valid grounding document for the second test example.", "question": "What is the second example?", "answer": "This is the second answer."},
+            {
+                "source": "This is a valid grounding document for the first test example.",
+                "question": "What is the first example?",
+                "answer": "This is the first answer.",
+            },
+            {
+                "source": "This is a valid grounding document for the second test example.",
+                "question": "What is the second example?",
+                "answer": "This is the second answer.",
+            },
         ]
-        reports = hunter.audit_batch(examples)
+        from hallucination_hunter.batch import run_batch
+        from hallucination_hunter.ingest import BatchRow
+
+        rows = [
+            BatchRow(i + 2, e["source"], e["question"], e["answer"]) for i, e in enumerate(examples)
+        ]
+        reports = [r.report for r in run_batch(hunter, rows).rows]
 
         assert len(reports) == 2
         assert reports[0].status == AuditStatus.PASS
         assert reports[1].status == AuditStatus.FAIL
-
 
     def test_empty_answer_produces_fail_with_no_claims(self, make_fake_provider) -> None:
         provider = make_fake_provider(["[]"])
@@ -166,4 +179,3 @@ class TestPipelineIntegration:
                 question="Any question?",
                 answer="",
             )
-

@@ -27,10 +27,11 @@ import re
 from typing import TYPE_CHECKING
 
 from hallucination_hunter.errors import ParseError, make_error
-from hallucination_hunter.models import HallucinationType, HallucinationTag
+from hallucination_hunter.models import HallucinationTag, HallucinationType
+from hallucination_hunter.prompts import DATA_RULES, fence
 
 if TYPE_CHECKING:
-    from hallucination_hunter.models import ClaimResult, Verdict
+    from hallucination_hunter.models import Verdict
     from hallucination_hunter.providers.base import LLMProvider
 
 
@@ -72,11 +73,15 @@ If no hallucination types apply (verdict is ENTAIL or claim is fully supported):
 
 ---
 
-SOURCE:
-{source}
+{rules}
 
-CLAIM:
+<source>
+{source}
+</source>
+
+<claim>
 {claim}
+</claim>
 
 VERDICT: {verdict}
 
@@ -91,13 +96,13 @@ class TaxonomyClassifier:
     Stateless — one instance can classify many claims.
     """
 
-    def __init__(self, llm: "LLMProvider") -> None:
+    def __init__(self, llm: LLMProvider) -> None:
         self._llm = llm
 
     def classify(
         self,
         claim: str,
-        verdict: "Verdict",
+        verdict: Verdict,
         source: str,
     ) -> list[HallucinationTag]:
         """Return the list of hallucination types present in this claim.
@@ -116,24 +121,14 @@ class TaxonomyClassifier:
             return []
 
         prompt = CLASSIFIER_PROMPT_TEMPLATE.format(
-            source=source,
-            claim=claim,
+            rules=DATA_RULES,
+            source=fence(source),
+            claim=fence(claim),
             verdict=verdict.value,
         )
 
         raw = self._llm.call(prompt)
         return self._parse_response(raw, claim=claim, verdict=verdict.value)
-
-    def classify_all(
-        self,
-        claims: list["ClaimResult"],
-        source: str,
-    ) -> list[list[HallucinationTag]]:
-        """Classify a batch of claims. Returns parallel list of tag-lists."""
-        return [
-            self.classify(c.claim, c.verdict, source)
-            for c in claims
-        ]
 
     @staticmethod
     def _parse_response(
@@ -160,9 +155,7 @@ class TaxonomyClassifier:
                         "raw": cleaned[:200],
                         "underlying": str(e),
                     },
-                    message_override=(
-                        "Taxonomy classifier returned malformed JSON."
-                    ),
+                    message_override=("Taxonomy classifier returned malformed JSON."),
                 )
             ) from e
 

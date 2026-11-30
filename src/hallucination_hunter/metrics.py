@@ -1,8 +1,9 @@
 """Metric calculation for the RAG Triad framework.
 
 Aggregates per-claim verification results into the three quality metrics
-that comprise the RAG Triad: Faithfulness, Answer Relevancy, and Context
-Precision. Faithfulness is the primary signal for hallucination detection.
+that comprise the RAG Triad: Faithfulness (groundedness), Answer Relevance
+and Context Relevance. Faithfulness is the primary signal for hallucination
+detection and the only one that sets the PASS / WARNING / FAIL status.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from hallucination_hunter.models import (
     AuditStatus,
     ClaimResult,
 )
+from hallucination_hunter.relevance import RelevanceScores
 
 
 class MetricsEngine:
@@ -46,6 +48,7 @@ class MetricsEngine:
         question: str,
         answer: str,
         claim_results: list[ClaimResult],
+        relevance: RelevanceScores | None = None,
     ) -> AuditReport:
         """Assemble a complete ``AuditReport`` from verified claims.
 
@@ -54,18 +57,20 @@ class MetricsEngine:
             question: The question that was asked.
             answer: The LLM response under audit.
             claim_results: Per-claim verification outcomes.
+            relevance: Answer / context relevance, if measured.
 
         Returns:
             A populated ``AuditReport`` with computed metrics and status.
         """
         faithfulness = cls.faithfulness(claim_results)
+        relevance = relevance or RelevanceScores()
         return AuditReport(
             source=source,
             question=question,
             answer=answer,
             claims=claim_results,
             faithfulness_score=faithfulness,
-            answer_relevancy_score=0.0,
-            context_precision_score=1.0,
+            answer_relevance_score=relevance.answer_relevance,
+            context_relevance_score=relevance.context_relevance,
             status=cls.status_for(faithfulness),
         )

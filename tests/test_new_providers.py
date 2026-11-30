@@ -1,6 +1,6 @@
-﻿"""Unit tests for OpenAI, Anthropic, and Grok provider adapters.
+"""Unit tests for OpenAI, Anthropic, and Grok provider adapters.
 
-All tests are fully offline â€” they patch SDK client construction so no
+All tests are fully offline — they patch SDK client construction so no
 real API keys, network calls, or httpx connections are required.
 """
 
@@ -27,8 +27,7 @@ from hallucination_hunter.providers.base import (
 from hallucination_hunter.providers.grok import DEFAULT_GROK_MODEL, GrokProvider
 from hallucination_hunter.providers.openai import DEFAULT_OPENAI_MODEL, OpenAIProvider
 
-
-# â”€â”€â”€ Registry tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Registry tests ────────────────────────────────────────────────────────────
 
 
 class TestUpdatedRegistry:
@@ -52,11 +51,11 @@ class TestUpdatedRegistry:
             assert PROVIDER_STATUS[name] == "available"
 
 
-# â”€â”€â”€ OpenAI adapter tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── OpenAI adapter tests ──────────────────────────────────────────────────────
 
 
 class TestOpenAIProvider:
-    """Behaviour of OpenAIProvider â€” client construction is patched."""
+    """Behaviour of OpenAIProvider — client construction is patched."""
 
     def test_empty_key_raises_authentication_error(self) -> None:
         with pytest.raises(AuthenticationError):
@@ -78,7 +77,9 @@ class TestOpenAIProvider:
             0
         ].message.content = '{"verdict": "ENTAIL"}'
 
-        with patch("hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client):
+        with patch(
+            "hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client
+        ):
             provider = OpenAIProvider(api_key="test-key")
 
         with patch("time.sleep"):
@@ -94,7 +95,9 @@ class TestOpenAIProvider:
             "bad key", response=MagicMock(), body={}
         )
 
-        with patch("hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client):
+        with patch(
+            "hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client
+        ):
             provider = OpenAIProvider(api_key="bad-key")
 
         with pytest.raises(AuthenticationError):
@@ -108,7 +111,9 @@ class TestOpenAIProvider:
             "rate limit", response=MagicMock(), body={}
         )
 
-        with patch("hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client):
+        with patch(
+            "hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client
+        ):
             provider = OpenAIProvider(api_key="test-key")
 
         with patch("time.sleep"), pytest.raises(RateLimitError):
@@ -118,18 +123,20 @@ class TestOpenAIProvider:
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = RuntimeError("network error")
 
-        with patch("hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client):
+        with patch(
+            "hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client
+        ):
             provider = OpenAIProvider(api_key="test-key")
 
         with pytest.raises(ProviderError):
             provider.call("prompt")
 
 
-# â”€â”€â”€ Anthropic adapter tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Anthropic adapter tests ───────────────────────────────────────────────────
 
 
 class TestAnthropicProvider:
-    """Behaviour of AnthropicProvider â€” client construction is patched."""
+    """Behaviour of AnthropicProvider — client construction is patched."""
 
     def test_empty_key_raises_authentication_error(self) -> None:
         with pytest.raises(AuthenticationError):
@@ -214,23 +221,23 @@ class TestAnthropicProvider:
             provider.call("prompt")
 
 
-# â”€â”€â”€ Grok adapter tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Grok adapter tests ────────────────────────────────────────────────────────
 
 
 class TestGrokProvider:
-    """Behaviour of GrokProvider â€” client construction is patched."""
+    """Behaviour of GrokProvider — client construction is patched."""
 
     def test_empty_key_raises_authentication_error(self) -> None:
         with pytest.raises(AuthenticationError):
             GrokProvider(api_key="")
 
     def test_name_is_grok(self) -> None:
-        with patch("hallucination_hunter.providers.grok._openai.OpenAI"):
+        with patch("hallucination_hunter.providers.openai._openai.OpenAI"):
             provider = GrokProvider(api_key="test-key")
         assert provider.name == "grok"
 
     def test_default_model(self) -> None:
-        with patch("hallucination_hunter.providers.grok._openai.OpenAI"):
+        with patch("hallucination_hunter.providers.openai._openai.OpenAI"):
             provider = GrokProvider(api_key="test-key")
         assert provider.model == DEFAULT_GROK_MODEL
 
@@ -240,7 +247,9 @@ class TestGrokProvider:
             0
         ].message.content = '{"verdict": "ENTAIL"}'
 
-        with patch("hallucination_hunter.providers.grok._openai.OpenAI", return_value=mock_client):
+        with patch(
+            "hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client
+        ):
             provider = GrokProvider(api_key="test-key")
 
         with patch("time.sleep"):
@@ -256,7 +265,9 @@ class TestGrokProvider:
             "rate limit", response=MagicMock(), body={}
         )
 
-        with patch("hallucination_hunter.providers.grok._openai.OpenAI", return_value=mock_client):
+        with patch(
+            "hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client
+        ):
             provider = GrokProvider(api_key="test-key")
 
         with patch("time.sleep"), pytest.raises(RateLimitError):
@@ -266,10 +277,10 @@ class TestGrokProvider:
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = RuntimeError("connection error")
 
-        with patch("hallucination_hunter.providers.grok._openai.OpenAI", return_value=mock_client):
+        with patch(
+            "hallucination_hunter.providers.openai._openai.OpenAI", return_value=mock_client
+        ):
             provider = GrokProvider(api_key="test-key")
 
         with pytest.raises(ProviderError):
             provider.call("prompt")
-
-

@@ -8,15 +8,20 @@ implements the grounding check at the heart of the faithfulness metric.
 from __future__ import annotations
 
 from hallucination_hunter.models import VERDICT_SCORES, ClaimResult, Verdict
+from hallucination_hunter.prompts import DATA_RULES, fence
 from hallucination_hunter.providers.base import LLMProvider, ResponseParseError
 
 VERIFICATION_PROMPT = """You are a strict hallucination detector. Determine if the SOURCE supports, contradicts, or is silent on the CLAIM.
 
-SOURCE:
-{source}
+{rules}
 
-CLAIM:
+<source>
+{source}
+</source>
+
+<claim>
 {claim}
+</claim>
 
 Classification rules:
 - ENTAIL: The source directly supports this claim (the claim is grounded in the source).
@@ -61,7 +66,9 @@ class NLIVerifier:
             On parse failure, returns a NEUTRAL verdict with an empty
             evidence string rather than raising.
         """
-        prompt = VERIFICATION_PROMPT.format(source=source.strip(), claim=claim.strip())
+        prompt = VERIFICATION_PROMPT.format(
+            rules=DATA_RULES, source=fence(source), claim=fence(claim)
+        )
         response_text = self._provider.call(prompt)
 
         try:
@@ -87,10 +94,6 @@ class NLIVerifier:
             source_evidence=evidence,
         )
 
-    def verify_all(self, claims: list[str], source: str) -> list[ClaimResult]:
-        """Verify a sequence of claims against the same source."""
-        return [self.verify(claim, source) for claim in claims]
-
     @staticmethod
     def _fallback_result(claim: str) -> ClaimResult:
         """Return a safe NEUTRAL result when verification fails."""
@@ -99,4 +102,5 @@ class NLIVerifier:
             verdict=Verdict.NEUTRAL,
             score=VERDICT_SCORES[Verdict.NEUTRAL],
             source_evidence="",
+            verified=False,
         )

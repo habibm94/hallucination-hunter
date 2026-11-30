@@ -21,9 +21,17 @@ from hallucination_hunter.models import (  # noqa: E402
 def _fake_report(source: str, question: str, answer: str) -> AuditReport:
     bad = "1901" in answer
     return AuditReport(
-        source=source, question=question, answer=answer,
-        claims=[ClaimResult(claim=answer, verdict=Verdict.CONTRADICT if bad else Verdict.ENTAIL,
-                            score=0.1 if bad else 0.95, source_evidence=source[:40])],
+        source=source,
+        question=question,
+        answer=answer,
+        claims=[
+            ClaimResult(
+                claim=answer,
+                verdict=Verdict.CONTRADICT if bad else Verdict.ENTAIL,
+                score=0.1 if bad else 0.95,
+                source_evidence=source[:40],
+            )
+        ],
         faithfulness_score=0.1 if bad else 0.95,
         status=AuditStatus.FAIL if bad else AuditStatus.PASS,
     )
@@ -47,12 +55,15 @@ def env(monkeypatch, tmp_path):
 
 # ---------------------------------------------------------------- paths
 
+
 class TestSafePath:
     def test_relative_inside_root(self, env):
         (env / "a.csv").write_text("x")
         assert srv.safe_path("a.csv") == (env / "a.csv").resolve()
 
-    @pytest.mark.parametrize("bad", ["../secret.csv", "/etc/passwd", "sub/../../x.csv", "", "a\x00.csv"])
+    @pytest.mark.parametrize(
+        "bad", ["../secret.csv", "/etc/passwd", "sub/../../x.csv", "", "a\x00.csv"]
+    )
     def test_rejects_escape(self, env, bad):
         with pytest.raises(srv.ToolInputError):
             srv.safe_path(bad)
@@ -75,6 +86,7 @@ class TestSafePath:
 
 # ---------------------------------------------------------------- tools
 
+
 class TestTools:
     def test_audit_answer(self, env):
         out = srv.audit_answer("Tower 1889.", "When?", "It was 1901.")
@@ -91,7 +103,10 @@ class TestTools:
         assert "OPENAI_API_KEY" in out["error"]["message"]
 
     def test_unknown_provider(self, env):
-        assert "Unknown provider" in srv.audit_answer("s", "q", "a", provider="nope")["error"]["message"]
+        assert (
+            "Unknown provider"
+            in srv.audit_answer("s", "q", "a", provider="nope")["error"]["message"]
+        )
 
     def test_audit_batch_context_in_file(self, env):
         (env / "b.csv").write_text(
@@ -114,7 +129,7 @@ class TestTools:
         (env / "b.csv").write_text("Context,Prompt,Response\ns,q,AUTHFAIL\ns,q,ok\n")
         out = srv.audit_batch("b.csv")
         assert out["summary"]["stopped_early"] is True
-        assert out["rows"][1]["skipped"].startswith("Batch stopped")
+        assert "API key was rejected" in out["rows"][1]["skipped"]
 
     def test_audit_batch_bad_layout(self, env):
         (env / "b.csv").write_text("a,b\n")
@@ -122,6 +137,7 @@ class TestTools:
 
     def test_audit_pdf(self, env):
         from tests.test_ingest import _make_pdf
+
         (env / "d.pdf").write_bytes(_make_pdf(["Tower 1889", "Other page"]))
         out = srv.audit_pdf("d.pdf", "When?", "It was 1889.", 1, 1)
         assert out["status"] == "PASS" and out["context"]["pages"] == "1-1"
@@ -138,6 +154,7 @@ class TestTools:
 
 
 # ---------------------------------------------------------------- protocol
+
 
 def test_stdio_round_trip(tmp_path):
     """Start the real server over stdio and call tools through an MCP client."""
@@ -159,7 +176,9 @@ def test_stdio_round_trip(tmp_path):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            res = await session.call_tool("check_bengali", {"text": "এই policy ভালো", "expected_language": "bn"})
+            res = await session.call_tool(
+                "check_bengali", {"text": "এই policy ভালো", "expected_language": "bn"}
+            )
             return tools, res.content[0].text
 
     tools, text = anyio.run(run)

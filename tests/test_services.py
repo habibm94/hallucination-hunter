@@ -68,9 +68,7 @@ class TestNLIVerifier:
         assert result.source_evidence == "Paris is the capital."
 
     def test_contradict_verdict(self, make_fake_provider) -> None:
-        provider = make_fake_provider(
-            ['{"verdict": "CONTRADICT", "evidence": "built in 1889"}']
-        )
+        provider = make_fake_provider(['{"verdict": "CONTRADICT", "evidence": "built in 1889"}'])
         verifier = NLIVerifier(provider)
 
         result = verifier.verify("Built in 1892.", "Built in 1889.")
@@ -88,9 +86,7 @@ class TestNLIVerifier:
         assert result.score == 0.5
 
     def test_unknown_verdict_defaults_to_neutral(self, make_fake_provider) -> None:
-        provider = make_fake_provider(
-            ['{"verdict": "MAYBE", "evidence": "something"}']
-        )
+        provider = make_fake_provider(['{"verdict": "MAYBE", "evidence": "something"}'])
         verifier = NLIVerifier(provider)
 
         result = verifier.verify("claim", "source")
@@ -106,7 +102,12 @@ class TestNLIVerifier:
         assert result.verdict == Verdict.NEUTRAL
         assert result.source_evidence == ""
 
-    def test_verify_all_processes_each_claim(self, make_fake_provider) -> None:
+    def test_unparseable_response_marks_claim_unverified(self, make_fake_provider) -> None:
+        verifier = NLIVerifier(make_fake_provider(["not json at all"]))
+        result = verifier.verify("claim", "source")
+        assert result.verdict == Verdict.NEUTRAL and result.verified is False
+
+    def test_each_claim_verified_in_order(self, make_fake_provider) -> None:
         provider = make_fake_provider(
             [
                 '{"verdict": "ENTAIL", "evidence": "x"}',
@@ -115,7 +116,7 @@ class TestNLIVerifier:
         )
         verifier = NLIVerifier(provider)
 
-        results = verifier.verify_all(["claim 1", "claim 2"], "source")
+        results = [verifier.verify(c, "source") for c in ["claim 1", "claim 2"]]
 
         assert len(results) == 2
         assert results[0].verdict == Verdict.ENTAIL

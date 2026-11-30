@@ -47,11 +47,14 @@ def _make_pdf(pages: list[str]) -> bytes:
     out.write(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode())
     for off in offsets:
         out.write(f"{off:010d} 00000 n \n".encode())
-    out.write(f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+    out.write(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    )
     return out.getvalue()
 
 
 # ---------------------------------------------------------------- PDF
+
 
 class TestReadPdf:
     def test_extracts_all_pages(self):
@@ -75,6 +78,7 @@ class TestReadPdf:
 
     def test_rejects_oversize(self, monkeypatch):
         import hallucination_hunter.ingest as ing
+
         monkeypatch.setattr(ing, "MAX_PDF_BYTES", 10)
         with pytest.raises(IngestError, match="Limit"):
             ing.read_pdf(_make_pdf(["x"]))
@@ -86,8 +90,10 @@ class TestReadPdf:
 
 # ---------------------------------------------------------------- tables
 
+
 def _xlsx(rows: list[list]) -> bytes:
     from openpyxl import Workbook
+
     wb = Workbook()
     ws = wb.active
     for r in rows:
@@ -126,11 +132,15 @@ class TestLoadTable:
 
 class TestParseBatch:
     def test_context_in_file(self):
-        rows = [["Context", "Prompt", "Response", "Response B"],
-                ["src", "q", "a", "b"]]
+        rows = [["Context", "Prompt", "Response", "Response B"], ["src", "q", "a", "b"]]
         out = parse_batch(rows, BatchLayout.CONTEXT_IN_FILE)
         assert len(out) == 1 and out[0].ok
-        assert (out[0].source, out[0].question, out[0].answer, out[0].answer_b) == ("src", "q", "a", "b")
+        assert (out[0].source, out[0].question, out[0].answer, out[0].answer_b) == (
+            "src",
+            "q",
+            "a",
+            "b",
+        )
         assert out[0].row == 2
 
     def test_shared_context(self):
@@ -176,32 +186,41 @@ class TestParseBatch:
 
 # ---------------------------------------------------------------- sheets & export
 
+
 class TestGoogleSheet:
     def test_rewrites_share_link(self):
-        url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/edit#gid=777"
+        url = (
+            "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/edit#gid=777"
+        )
         assert google_sheet_csv_url(url) == (
             "https://docs.google.com/spreadsheets/d/"
             "1AbCdEfGhIjKlMnOpQrStUvWxYz012345/export?format=csv&gid=777"
         )
 
-    @pytest.mark.parametrize("url", [
-        "http://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
-        "https://evil.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
-        "https://docs.google.com.evil.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
-        "file:///etc/passwd",
-        "",
-    ])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            "https://evil.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            "https://docs.google.com.evil.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            "file:///etc/passwd",
+            "",
+        ],
+    )
     def test_rejects_other_hosts(self, url):
         with pytest.raises(IngestError):
             google_sheet_csv_url(url)
 
 
-@pytest.mark.parametrize("val,expected", [
-    ("=HYPERLINK(1)", "'=HYPERLINK(1)"),
-    ("+1", "'+1"),
-    ("@x", "'@x"),
-    ("normal", "normal"),
-    (0.5, 0.5),
-])
+@pytest.mark.parametrize(
+    "val,expected",
+    [
+        ("=HYPERLINK(1)", "'=HYPERLINK(1)"),
+        ("+1", "'+1"),
+        ("@x", "'@x"),
+        ("normal", "normal"),
+        (0.5, 0.5),
+    ],
+)
 def test_csv_safe(val, expected):
     assert csv_safe(val) == expected

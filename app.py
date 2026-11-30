@@ -1,4 +1,4 @@
-﻿"""
+"""
 Hallucination Hunter - Streamlit entry point.
 
 A local RAG evaluation tool implementing the RAG Triad framework
@@ -8,6 +8,7 @@ LLM hallucinations against a grounded source context.
 Run with:
     streamlit run app.py
 """
+
 from __future__ import annotations
 
 import os
@@ -17,11 +18,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src
 
 import streamlit as st
 
-from ui.audit import audit_ui
-import sys
 from hallucination_hunter.providers import SUPPORTED_PROVIDERS
+from ui.audit import audit_ui
 from ui.styles import load_custom_css
-
 
 PAGE_AUDIT = "\U0001f3af Audit"
 PAGE_ABOUT = "\u2139\ufe0f About"
@@ -122,8 +121,8 @@ def _render_about() -> None:
             "stage": "Generation",
             "body": (
                 "Is every claim in the answer supported by the retrieved context? "
-                "This is the hallucination axis. Claims are extracted, then verified "
-                "via NLI against the source."
+                "This is the hallucination axis. Claims are extracted, then each one is "
+                "verified against the source."
             ),
         },
         {
@@ -180,31 +179,31 @@ def _render_about() -> None:
         "<div class='hh-example-step'>"
         "<div class='hh-step-num'>01</div>"
         "<div class='hh-step-body'>"
-        "<strong>Paste the source.</strong> A policy doc, a knowledge-base article, "
-        "or any chunk a RAG system would retrieve."
+        "<strong>Add the source.</strong> Paste text or upload a PDF: a policy doc, "
+        "a knowledge-base article, or any chunk a RAG system would retrieve."
         "</div>"
         "</div>"
         "<div class='hh-example-step'>"
         "<div class='hh-step-num'>02</div>"
         "<div class='hh-step-body'>"
-        "<strong>Provide the question and the answer.</strong> The answer is whatever "
-        "your model generated \u2014 paste it verbatim."
+        "<strong>Provide the question and the answer.</strong> Paste what your model "
+        "generated verbatim, or load up to 50 rows from Excel, CSV or a Google Sheet."
         "</div>"
         "</div>"
         "<div class='hh-example-step'>"
         "<div class='hh-step-num'>03</div>"
         "<div class='hh-step-body'>"
         "<strong>Run the audit.</strong> Hallucination Hunter extracts atomic claims, "
-        "verifies each against the source via NLI, and returns a per-claim verdict "
-        "plus an aggregate Faithfulness score."
+        "verifies each against the source, and scores faithfulness, answer relevance "
+        "and context relevance."
         "</div>"
         "</div>"
         "<div class='hh-example-step'>"
         "<div class='hh-step-num'>04</div>"
         "<div class='hh-step-body'>"
         "<strong>Read the breakdown.</strong> Each claim is tagged "
-        "<code>SUPPORTED</code>, <code>CONTRADICTED</code>, <code>NOT FOUND</code>, "
-        "or <code>NEUTRAL</code> \u2014 with the matching evidence snippet inline."
+        "<code>SUPPORTED</code>, <code>CONTRADICTED</code> or <code>NOT FOUND</code>, "
+        "with the matching evidence quote and the type of hallucination."
         "</div>"
         "</div>"
         "</div>",
@@ -215,9 +214,8 @@ def _render_about() -> None:
     st.markdown(
         "<p class='hh-prose'>"
         "API keys live in <code>st.session_state</code> for the duration of your "
-        "browser session. Nothing is written to disk, and nothing leaves your machine "
-        "except the calls you explicitly make to your chosen provider. Close the tab "
-        "and the keys are gone."
+        "browser session and are never written to disk. Your inputs go only to the "
+        "provider you choose. Close the tab and the keys are gone."
         "</p>",
         unsafe_allow_html=True,
     )

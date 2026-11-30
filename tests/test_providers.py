@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from hallucination_hunter.providers import (
-    AuthenticationError,
     SUPPORTED_PROVIDERS,
+    AuthenticationError,
     create_provider,
 )
 from hallucination_hunter.providers.base import LLMProvider, ResponseParseError

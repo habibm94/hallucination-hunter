@@ -15,12 +15,15 @@ from hallucination_hunter.bengali import (
 
 
 class TestLanguage:
-    @pytest.mark.parametrize("text,lang", [
-        ("আইফেল টাওয়ার ১৮৮৯ সালে নির্মিত হয়েছে।", Language.BENGALI),
-        ("The tower was built in 1889.", Language.ENGLISH),
-        ("এই policy অনুযায়ী refund পাওয়া যায় within thirty days", Language.MIXED),
-        ("১২৩ 456 !!", Language.UNKNOWN),
-    ])
+    @pytest.mark.parametrize(
+        "text,lang",
+        [
+            ("আইফেল টাওয়ার ১৮৮৯ সালে নির্মিত হয়েছে।", Language.BENGALI),
+            ("The tower was built in 1889.", Language.ENGLISH),
+            ("এই policy অনুযায়ী refund পাওয়া যায় within thirty days", Language.MIXED),
+            ("১২৩ 456 !!", Language.UNKNOWN),
+        ],
+    )
     def test_detect(self, text, lang):
         assert detect_language(text)[0] is lang
 
@@ -99,6 +102,7 @@ class TestAutoExpectation:
 
     def test_to_dict_serialisable(self):
         import json
+
         d = check_answer("এই policy", "bn").to_dict()
         assert json.loads(json.dumps(d, ensure_ascii=False))["passed"] is False
 
@@ -106,34 +110,47 @@ class TestAutoExpectation:
 class TestPrompts:
     def test_extraction_preserves_language(self):
         from hallucination_hunter.extraction import EXTRACTION_PROMPT
+
         assert "Never translate" in EXTRACTION_PROMPT
 
     def test_verification_cross_lingual(self):
         from hallucination_hunter.verification import VERIFICATION_PROMPT
+
         assert "১৮৮৯ = 1889" in VERIFICATION_PROMPT
         assert "VERBATIM" in VERIFICATION_PROMPT
-        VERIFICATION_PROMPT.format(source="s", claim="c")  # braces still valid
+        VERIFICATION_PROMPT.format(rules="r", source="s", claim="c")  # braces still valid
 
     def test_taxonomy_prompt_formats(self):
         from hallucination_hunter.taxonomy import CLASSIFIER_PROMPT_TEMPLATE
+
         assert "০-৯" in CLASSIFIER_PROMPT_TEMPLATE
 
 
 class TestProviderEnvKey:
-    @pytest.mark.parametrize("provider,var", [
-        ("gemini", "GEMINI_API_KEY"), ("openai", "OPENAI_API_KEY"),
-        ("anthropic", "ANTHROPIC_API_KEY"), ("grok", "XAI_API_KEY"),
-        ("groq", "GROQ_API_KEY"), ("OpenAI ", "OPENAI_API_KEY"),
-    ])
+    @pytest.mark.parametrize(
+        "provider,var",
+        [
+            ("gemini", "GEMINI_API_KEY"),
+            ("openai", "OPENAI_API_KEY"),
+            ("anthropic", "ANTHROPIC_API_KEY"),
+            ("grok", "XAI_API_KEY"),
+            ("groq", "GROQ_API_KEY"),
+            ("OpenAI ", "OPENAI_API_KEY"),
+        ],
+    )
     def test_mapping(self, provider, var):
         from hallucination_hunter.pipeline import provider_env_key
+
         assert provider_env_key(provider) == var
 
     def test_uses_provider_specific_env(self, monkeypatch):
         import hallucination_hunter.pipeline as p
+
         seen = {}
         monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
         monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
-        monkeypatch.setattr(p, "create_provider", lambda prov, key, model: seen.setdefault("k", key) or object())
+        monkeypatch.setattr(
+            p, "create_provider", lambda prov, key, model: seen.setdefault("k", key) or object()
+        )
         p.HallucinationHunter(provider="openai", model="gpt-4o-mini")
         assert seen["k"] == "sk-openai"

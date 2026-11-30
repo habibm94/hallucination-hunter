@@ -1,4 +1,4 @@
-﻿"""Provider registry for Hallucination Hunter.
+"""Provider registry for Hallucination Hunter.
 
 Exposes a unified ``create_provider`` factory and metadata dicts for all
 supported LLM back-ends.
@@ -53,6 +53,14 @@ PROVIDER_MODELS: dict[str, dict[str, str]] = {
     "groq": GROQ_MODELS,
 }
 
+PROVIDER_DEFAULT_MODELS: dict[str, str] = {
+    "gemini": DEFAULT_GEMINI_MODEL,
+    "openai": DEFAULT_OPENAI_MODEL,
+    "anthropic": DEFAULT_ANTHROPIC_MODEL,
+    "grok": DEFAULT_GROK_MODEL,
+    "groq": DEFAULT_GROQ_MODEL,
+}
+
 PROVIDER_STATUS: dict[str, str] = {
     "gemini": "available",
     "openai": "available",
@@ -74,6 +82,7 @@ def create_provider(provider: str, api_key: str, model: str) -> LLMProvider:
 
 
 __all__ = [
+    "PROVIDER_DEFAULT_MODELS",
     "ANTHROPIC_MODELS",
     "AuthenticationError",
     "DEFAULT_ANTHROPIC_MODEL",
