@@ -20,10 +20,8 @@ import streamlit as st
 
 from hallucination_hunter.providers import SUPPORTED_PROVIDERS
 from ui.audit import audit_ui
+from ui.guide import PAGE_ABOUT, PAGE_AUDIT, PAGE_GUIDE, guide_ui
 from ui.styles import load_custom_css
-
-PAGE_AUDIT = "\U0001f3af Audit"
-PAGE_ABOUT = "\u2139\ufe0f About"
 
 
 def _configure_page() -> None:
@@ -51,7 +49,7 @@ def _render_sidebar() -> str:
 
         page = st.radio(
             label="Navigation",
-            options=[PAGE_AUDIT, PAGE_ABOUT],
+            options=[PAGE_AUDIT, PAGE_GUIDE, PAGE_ABOUT],
             label_visibility="collapsed",
             key="hh_nav_page",
         )
@@ -228,6 +226,8 @@ def main() -> None:
 
     if page == PAGE_AUDIT:
         audit_ui()
+    elif page == PAGE_GUIDE:
+        guide_ui()
     else:
         _render_about()
 

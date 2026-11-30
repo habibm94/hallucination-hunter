@@ -14,14 +14,24 @@
    inside them.
 5. **One implementation per job.** The UI, MCP server and CLI share one
    batch runner (`batch.py`) and one ingestion module (`ingest.py`).
-6. **Test-first, offline.** Every module, the Streamlit UI (AppTest) and the
+6. **Failure isolation in the UI.** Every report section and batch tab runs
+   inside `components.guard`: if one part fails it shows a one-line error
+   and the rest of the page still renders. Streamlit's own rerun/stop
+   signals derive from `BaseException`, so the guard never swallows them.
+7. **Do work only when asked.** Downloads are built lazily (only on click,
+   without rerunning the page); analytics are pure and fast (milliseconds
+   for 50 rows).
+8. **Session-private caches.** Parsed PDFs and Google Sheets are memoised in
+   `st.session_state` (`components.session_cache`), never in `st.cache_data`,
+   which a hosted app would share across all visitors.
+9. **Test-first, offline.** Every module, the Streamlit UI (AppTest) and the
    MCP protocol (real stdio client) are tested with a fake provider.
 
 ## Module map
 
 ```
    app.py (Streamlit)          mcp_server.py (MCP tools)        cli.py
-        │ ui/*                         │                          │
+        │ ui/* (audit, guide, about)   │                          │
         └──────────────┬───────────────┴──────────────┬───────────┘
                        │                              │
                   ingest.py  ──────────────▶  batch.py (run_batch)

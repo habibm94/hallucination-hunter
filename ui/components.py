@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import html
 from typing import Any
 
@@ -117,7 +118,11 @@ _DOWNLOADS = (
 
 
 def render_downloads(result: Any, key: str) -> None:
-    """Three download buttons (JSON, Excel, HTML report) for any audit result."""
+    """JSON, Excel and HTML-report buttons for any audit result.
+
+    Files are built only when a button is clicked (lazy), and clicking does
+    not rerun the page, so large batches stay fast to browse.
+    """
     from hallucination_hunter.exports import EXPORTERS, MIME, ExportMeta
 
     meta = st.session_state.get("last_meta") or ExportMeta()
@@ -126,10 +131,44 @@ def render_downloads(result: Any, key: str) -> None:
         with col:
             st.download_button(
                 f"⤓ {label}",
-                data=EXPORTERS[ext](result, meta),
+                data=functools.partial(EXPORTERS[ext], result, meta),
                 file_name=f"hallucination_hunter_{key}.{ext}",
                 mime=MIME[ext],
                 key=f"hh_dl_{key}_{ext}",
                 help=tip,
+                on_click="ignore",
                 width="stretch",
             )
+
+
+# ------------------------------------------------------------------ #
+# Robustness helpers                                                   #
+# ------------------------------------------------------------------ #
+
+
+def guard(label: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run one page section; if it fails, show a small error and keep the page alive.
+
+    With many features on one page, a bug in one chart or export must never
+    blank the whole report.
+    """
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - last-resort boundary for UI sections
+        notice(
+            "fail",
+            f"{esc(label)} could not be shown ({esc(type(exc).__name__)}). "
+            "The rest of the report is unaffected. Please report this if it repeats.",
+        )
+        return None
+
+
+def session_cache(namespace: str, key: str, compute: Any, max_entries: int = 4) -> Any:
+    """Per-browser-session memo. Unlike st.cache_data it is never shared between
+    visitors, so uploaded documents stay private to the session that sent them."""
+    store: dict[str, Any] = st.session_state.setdefault(f"_cache_{namespace}", {})
+    if key not in store:
+        if len(store) >= max_entries:
+            store.pop(next(iter(store)))
+        store[key] = compute()
+    return store[key]

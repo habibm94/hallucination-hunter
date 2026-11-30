@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 import streamlit as st
 
 from hallucination_hunter.errors import MAX_ANSWER_CHARS, MAX_QUESTION_CHARS, MAX_SOURCE_CHARS
@@ -29,6 +32,7 @@ from ui.components import (
     esc,
     notice,
     section_head,
+    session_cache,
 )
 
 CTX_PASTE = "Paste text"
@@ -39,15 +43,18 @@ SRC_FILE = "Upload Excel / CSV"
 
 SRC_SHEET = "Google Sheet link"
 
+SRC_DEMO = "Demo file (10 rows)"
+DEMO_FILE = Path(__file__).resolve().parents[1] / "examples" / "demo_batch.csv"
+
 _LAYOUT_LABELS = {
     BatchLayout.CONTEXT_IN_FILE: "Context inside the file",
     BatchLayout.SHARED_CONTEXT: "One shared context (PDF or pasted)",
 }
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
 def _cached_pdf(data: bytes) -> PdfText:
-    return read_pdf(data)
+    key = hashlib.sha256(data).hexdigest()
+    return session_cache("pdf", key, lambda: read_pdf(data))
 
 
 def _render_context_input(required: bool = True) -> str:
@@ -157,16 +164,25 @@ def _render_batch_inputs() -> list[BatchRow] | None:
             width="stretch",
             key=f"hh_tpl_{layout.value}",
             help="Download an example file in this layout.",
+            on_click="ignore",
         )
 
-    src = st.radio("Batch source", [SRC_FILE, SRC_SHEET], horizontal=True, key="hh_batch_src")
+    sources = [SRC_FILE, SRC_SHEET, SRC_DEMO]  # fixed list: changing options under a key is fragile
+    src = st.radio(
+        "Batch source",
+        sources,
+        horizontal=True,
+        key="hh_batch_src",
+        help="The demo file has 10 customer-support answers in 3 categories, each with a second "
+        "answer and a human label, so every analytics tab has data.",
+    )
     rows: list[list[str]] | None = None
     try:
         if src == SRC_FILE:
             up = st.file_uploader("Batch file", type=["xlsx", "csv"], key="hh_batch_file")
             if up is not None:
                 rows = load_table(up.getvalue(), up.name)
-        else:
+        elif src == SRC_SHEET:
             url = st.text_input(
                 "Google Sheet link",
                 placeholder="https://docs.google.com/spreadsheets/d/…",
@@ -174,7 +190,19 @@ def _render_batch_inputs() -> list[BatchRow] | None:
                 help="Sharing must be 'Anyone with the link can view'. The tab in the link (gid) is used.",
             )
             if url:
+                if st.button(
+                    "Reload sheet", key="hh_sheet_reload", help="Fetch the latest version"
+                ):
+                    st.session_state.pop("_cache_sheet", None)
                 rows = _cached_sheet(url.strip())
+        elif src == SRC_DEMO:
+            rows = load_table(DEMO_FILE.read_bytes(), DEMO_FILE.name)
+            if layout is not BatchLayout.CONTEXT_IN_FILE:
+                notice(
+                    "info",
+                    "The demo file has its own context column, so it is read as 'Context inside the file'.",
+                )
+                layout = BatchLayout.CONTEXT_IN_FILE
         if rows is None:
             return None
         batch = parse_batch(rows, layout, shared_context=shared)
@@ -200,9 +228,10 @@ def _render_batch_inputs() -> list[BatchRow] | None:
     return batch
 
 
-@st.cache_data(show_spinner="Fetching sheet…", ttl=60, max_entries=4)
 def _cached_sheet(url: str) -> list[list[str]]:
-    return load_table(fetch_google_sheet(url), "sheet.csv")
+    # Per session; the "Reload sheet" button clears it to pick up edits.
+    with st.spinner("Fetching sheet…"):
+        return session_cache("sheet", url, lambda: load_table(fetch_google_sheet(url), "sheet.csv"))
 
 
 EXAMPLES: dict[str, dict[str, str]] = {

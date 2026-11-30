@@ -31,6 +31,8 @@
   single, A/B and batch results, from the app and the CLI.
 - **CLI.** Single and JSON-batch audits; exit code 2 on any FAIL, so it
   works as a CI gate.
+- **Guided workflow.** In-app Guide page, one-click demo batch, model-call
+  estimate before running, failure-isolated report sections, lazy downloads.
 - **Tests.** Offline suite covering core, providers, ingestion, Bengali,
   MCP (incl. a real stdio round-trip), CLI and headless UI tests.
 

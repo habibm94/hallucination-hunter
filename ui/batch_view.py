@@ -9,7 +9,7 @@ import streamlit as st
 from hallucination_hunter.analytics import QUADRANTS, BatchAnalytics, analyze, insights
 from hallucination_hunter.batch import BatchResult, RowResult
 from hallucination_hunter.models import PASS_THRESHOLD, WARNING_THRESHOLD
-from ui.components import esc, notice, render_downloads, score_class, section_head
+from ui.components import esc, guard, notice, render_downloads, score_class, section_head
 from ui.report import lang_check, render_error, render_report
 
 _PASS, _WARN, _FAIL, _ACC, _MUTED = "#00C853", "#FFD600", "#FF3D00", "#00D9FF", "#9AA0AC"
@@ -333,13 +333,20 @@ def _tab_judge(a: BatchAnalytics) -> None:
     st.caption("The judge 'flags' a row when its status is WARNING or FAIL.")
 
 
+def _row_label(r: RowResult) -> str:
+    if r.report:
+        return f"Row {r.row} · {r.report.status.value} · {r.report.faithfulness_score:.2f} · {r.question[:50]}"
+    return f"Row {r.row} · {'SKIPPED' if r.skipped else 'ERROR'} · {r.question[:50]}"
+
+
 def _tab_rows(result: BatchResult, a: BatchAnalytics) -> None:
+    by_row = {r.row: r for r in result.rows}
     st.dataframe(batch_table(result, a), hide_index=True, width="stretch")
     st.markdown("<div class='hh-sub'>Row detail</div>", unsafe_allow_html=True)
     pick = st.selectbox(
         "Row",
         [r.row for r in result.rows],
-        format_func=lambda n: f"Row {n}",
+        format_func=lambda n: _row_label(by_row[n]),
         key="hh_batch_pick",
         label_visibility="collapsed",
     )
@@ -370,7 +377,7 @@ def render_batch_results(result: BatchResult) -> None:
         notice(
             "fail", "Batch stopped early: the API key was rejected. Fix it in Section A and rerun."
         )
-    render_downloads(result, "batch")
+    guard("The download buttons", render_downloads, result, "batch")
 
     tabs = [("Overview", lambda: _tab_overview(a, result)), ("Failures", lambda: _tab_failures(a))]
     if a.categories:
@@ -380,6 +387,6 @@ def render_batch_results(result: BatchResult) -> None:
     if a.judge:
         tabs.append(("Judge vs human", lambda: _tab_judge(a)))
     tabs.append(("Rows", lambda: _tab_rows(result, a)))
-    for tab, (_, fn) in zip(st.tabs([t for t, _ in tabs]), tabs, strict=True):
+    for tab, (name, fn) in zip(st.tabs([t for t, _ in tabs]), tabs, strict=True):
         with tab:
-            fn()
+            guard(f"The {name} tab", fn)

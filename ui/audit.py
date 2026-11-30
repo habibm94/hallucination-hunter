@@ -20,10 +20,12 @@ from ui.components import (
     MODE_AB,
     MODE_BATCH,
     RESULT_KEYS,
+    guard,
     render_downloads,
     section_head,
     set_result,
 )
+from ui.guide import PAGE_GUIDE, go_to
 from ui.inputs import render_inputs
 from ui.provider import render_provider_setup
 from ui.report import render_error, render_report
@@ -49,6 +51,21 @@ def _blocked_reason(
     if is_batch and not runnable:
         return "Load a batch file with at least one valid row."
     return None
+
+
+# One audit = 1 claim extraction + 1 relevance call + 1 call per claim
+# + 1 per failed claim. Typical answers have 3 to 8 claims.
+CALLS_PER_ANSWER = (5, 12)
+
+
+def _cost_hint(batch: list[BatchRow] | None, mode: str | None) -> str:
+    """Rough model-call estimate, so nobody burns a free-tier quota by surprise."""
+    if batch is not None:
+        answers = sum(1 + bool(r.answer_b) for r in batch if r.ok)
+    else:
+        answers = 2 if mode == MODE_AB else 1
+    lo, hi = (answers * n for n in CALLS_PER_ANSWER)
+    return f"{answers} answer(s) to check · about {lo}–{hi} model calls"
 
 
 def _render_execution(
@@ -83,8 +100,8 @@ def _render_execution(
                 st.session_state.pop(k, None)
             st.rerun()
     with col_hint:
-        if why:
-            st.markdown(f"<div class='hh-run-hint'>{why}</div>", unsafe_allow_html=True)
+        hint = why or _cost_hint(batch if is_batch else None, mode)
+        st.markdown(f"<div class='hh-run-hint'>{hint}</div>", unsafe_allow_html=True)
 
     if not run_clicked:
         return
@@ -164,13 +181,13 @@ def _render_results() -> None:
         section_head("D", "Audit Failed")
         render_error(state["last_error"])
     elif state.get("last_batch") is not None:
-        render_batch_results(state["last_batch"])
+        guard("The batch report", render_batch_results, state["last_batch"])
     elif state.get("last_report_pair") is not None:
-        _render_ab(*state["last_report_pair"])
+        guard("The A/B report", _render_ab, *state["last_report_pair"])
     elif state.get("last_report") is not None:
         section_head("D", "Audit Report")
-        render_downloads(state["last_report"], "single")
-        render_report(state["last_report"])
+        guard("The download buttons", render_downloads, state["last_report"], "single")
+        guard("The report", render_report, state["last_report"])
 
 
 def audit_ui() -> None:
@@ -183,6 +200,13 @@ def audit_ui() -> None:
         "</p>"
         "</div>",
         unsafe_allow_html=True,
+    )
+    st.button(
+        "📖 New here? Open the step-by-step guide",
+        key="hh_open_guide",
+        type="tertiary",
+        on_click=go_to,
+        args=(PAGE_GUIDE,),
     )
     provider, model, api_key = render_provider_setup()
     st.markdown("<div class='hh-section-gap'></div>", unsafe_allow_html=True)

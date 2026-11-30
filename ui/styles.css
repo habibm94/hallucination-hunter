@@ -1288,3 +1288,27 @@ footer { display: none !important; }
 /* Tabs: readable inactive labels, accent for the active one */
 .stTabs [role="tab"] p { color: var(--hh-text-mute); font-size: 0.9rem; }
 .stTabs [role="tab"][aria-selected="true"] p { color: var(--hh-accent); font-weight: 600; }
+
+/* ---------- Guide page ---------- */
+.hh-steps { list-style: none; padding: 0; margin: 0.6rem 0 0.8rem; }
+.hh-steps li { display: flex; gap: 0.8rem; padding: 0.6rem 0; border-bottom: 1px solid var(--hh-border-soft); }
+.hh-steps li:last-child { border-bottom: none; }
+.hh-step-n {
+    flex-shrink: 0; width: 1.7rem; height: 1.7rem; border-radius: 50%;
+    background: var(--hh-accent); color: #0E1117; font-weight: 700; font-size: 0.85rem;
+    display: inline-flex; align-items: center; justify-content: center;
+}
+.hh-steps b { color: var(--hh-text); font-size: 0.95rem; }
+.hh-step-d { color: var(--hh-text-mute); font-size: 0.87rem; margin-top: 0.2rem; line-height: 1.5; }
+.hh-step-d a { color: var(--hh-accent); }
+.hh-tip {
+    font-size: 0.85rem; color: var(--hh-text); background: var(--hh-card);
+    border-left: 3px solid var(--hh-warn); border-radius: var(--hh-radius);
+    padding: 0.55rem 0.9rem; margin: 0.4rem 0 1rem;
+}
+.hh-tip::before { content: "Tip · "; font-weight: 700; color: var(--hh-warn); }
+.hh-mini-table { border-collapse: collapse; margin: 0.5rem 0; font-size: 0.82rem; }
+.hh-mini-table th, .hh-mini-table td {
+    border: 1px solid var(--hh-border); padding: 0.3rem 0.6rem; text-align: left; color: var(--hh-text);
+}
+.hh-mini-table th { background: var(--hh-bg-elev); color: var(--hh-accent); font-weight: 600; }
