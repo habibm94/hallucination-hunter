@@ -31,7 +31,7 @@ def _configure_page() -> None:
         page_title="Hallucination Hunter",
         page_icon="\U0001f3af",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="auto",  # open on desktop, closed on phones
     )
 
 

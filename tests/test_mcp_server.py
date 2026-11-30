@@ -99,14 +99,12 @@ class TestTools:
 
     def test_missing_key_is_clear(self, env, monkeypatch):
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        out = srv.audit_answer("s", "q", "a", provider="openai")
-        assert "OPENAI_API_KEY" in out["error"]["message"]
+        with pytest.raises(srv.ToolCallError, match="OPENAI_API_KEY"):
+            srv.audit_answer("s", "q", "a", provider="openai")
 
     def test_unknown_provider(self, env):
-        assert (
-            "Unknown provider"
-            in srv.audit_answer("s", "q", "a", provider="nope")["error"]["message"]
-        )
+        with pytest.raises(srv.ToolCallError, match="Unknown provider"):
+            srv.audit_answer("s", "q", "a", provider="nope")
 
     def test_audit_batch_context_in_file(self, env):
         (env / "b.csv").write_text(
@@ -133,7 +131,8 @@ class TestTools:
 
     def test_audit_batch_bad_layout(self, env):
         (env / "b.csv").write_text("a,b\n")
-        assert "layout" in srv.audit_batch("b.csv", layout="x")["error"]["message"]
+        with pytest.raises(srv.ToolCallError, match=r"\[HH-INPUT\] layout"):
+            srv.audit_batch("b.csv", layout="x")
 
     def test_audit_pdf(self, env):
         from tests.test_ingest import _make_pdf
@@ -168,19 +167,35 @@ def test_stdio_round_trip(tmp_path):
         env={"HH_MCP_ROOT": str(tmp_path), "PYTHONIOENCODING": "utf-8"},
     )
 
-    async def run() -> tuple[set[str], str]:
+    def is_error(res) -> bool:  # field name differs between mcp 1.x and 2.x
+        return bool(getattr(res, "is_error", getattr(res, "isError", False)))
+
+    async def run():
         with anyio.fail_after(60):
             return await _session()
 
-    async def _session() -> tuple[set[str], str]:
+    async def _session():
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            res = await session.call_tool(
+            ok = await session.call_tool(
                 "check_bengali", {"text": "এই policy ভালো", "expected_language": "bn"}
             )
-            return tools, res.content[0].text
+            # no API key in env + path traversal: the path error must win
+            bad = await session.call_tool("audit_batch", {"table_path": "../../secret.csv"})
+            return tools, ok, bad
 
-    tools, text = anyio.run(run)
+    tools, ok, bad = anyio.run(run)
     assert {"audit_answer", "audit_pdf", "audit_batch", "check_bengali", "list_providers"} <= tools
-    assert "Code-switching" in text
+    assert not is_error(ok) and "Code-switching" in ok.content[0].text
+    assert is_error(bad) and "outside the allowed folder" in bad.content[0].text
+
+
+def test_inputs_validated_before_api_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("HH_MCP_ROOT", str(tmp_path))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    with pytest.raises(srv.ToolCallError, match="outside the allowed folder"):
+        srv.audit_batch("../x.csv")
+    with pytest.raises(srv.ToolCallError, match="File not found"):
+        srv.audit_pdf("missing.pdf", "q", "a")

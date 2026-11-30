@@ -197,3 +197,31 @@ def test_batch_table_is_arrow_serialisable():
     df = batch_table(run_batch(FakeHunter(), rows))
     pa.Table.from_pandas(df)  # raises ArrowInvalid on mixed-type columns
     assert list(df["Score"]) == ["1.00", "", ""] and list(df["Score B"]) == ["0.00", "", ""]
+
+
+class TestStylesheet:
+    """Guards for CSS bugs that broke the UI before."""
+
+    CSS = (Path(__file__).resolve().parents[1] / "ui" / "styles.css").read_text(encoding="utf-8")
+
+    def test_icons_keep_their_icon_font(self):
+        # Without this, icons render as words like "upload" / "visibility".
+        assert '[data-testid="stIconMaterial"]' in self.CSS
+        assert '"Material Symbols Rounded" !important' in self.CSS
+
+    def test_sidebar_toggle_not_hidden(self):
+        import re
+
+        hidden = re.search(r'stSidebarCollapseButton"\]\s*\{\s*display:\s*none', self.CSS)
+        assert hidden is None, "users (esp. on phones) must be able to close the sidebar"
+
+    def test_button_rules_reach_buttons_with_tooltips(self):
+        assert ".stButton > button" not in self.CSS  # misses tooltip-wrapped buttons
+
+    def test_has_phone_layout(self):
+        assert "@media (max-width: 640px)" in self.CSS
+
+
+def test_sidebar_collapses_on_phones():
+    src = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    assert 'initial_sidebar_state="auto"' in src

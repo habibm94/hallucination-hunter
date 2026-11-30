@@ -81,7 +81,7 @@ def render_batch_results(result: BatchResult) -> None:
         ("Pass", s["pass"], "hh-gauge-pass"),
         ("Warning", s["warning"], "hh-gauge-warn"),
         ("Fail", s["fail"], "hh-gauge-fail"),
-        ("Errors / skipped", problems, "hh-gauge-fail" if problems else ""),
+        ("Issues", problems, "hh-gauge-fail" if problems else ""),
     ]
     st.markdown(
         "<div class='hh-tiles'>"

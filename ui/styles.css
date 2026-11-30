@@ -53,6 +53,13 @@
 .stApp, .stApp p, .stApp li, .stApp span, .stApp div {
     font-family: var(--hh-font);
 }
+/* Streamlit's icons are ligatures in an icon font. The rule above would turn
+   them into plain words ("upload", "visibility"), so restore the icon font. */
+.stApp [data-testid="stIconMaterial"],
+.stApp .material-symbols-rounded {
+    font-family: "Material Symbols Rounded" !important;
+    font-feature-settings: "liga";
+}
 
 /* ---------- Sidebar ---------- */
 [data-testid="stSidebar"] {
@@ -823,8 +830,6 @@
 
 /* ---------- Streamlit chrome cleanup ---------- */
 footer { display: none !important; }
-[data-testid="stSidebarCollapseButton"] { display: none !important; }
-[data-testid="collapsedControl"] { display: none !important; }
 #MainMenu { visibility: hidden; }
 [data-testid="stDecoration"] { display: none; }
 
@@ -1247,4 +1252,17 @@ footer { display: none !important; }
 .hh-unchecked {
     font-size: 0.65rem; padding: 0.05rem 0.4rem; border-radius: 999px;
     border: 1px dashed var(--hh-warn); color: var(--hh-warn); flex-shrink: 0;
+}
+
+/* ---------- Phones ---------- */
+.hh-claim-row summary { flex-wrap: wrap; }
+.hh-claim-t { min-width: 12rem; }
+@media (max-width: 640px) {
+    /* Claim text gets its own full-width line under the badge row. */
+    .hh-claim-t { flex-basis: 100%; order: 10; min-width: 0; }
+    .hh-claim-row .hh-claim-s { margin-left: auto; }
+    .hh-claim-body { padding-left: 0.9rem; }
+    .hh-strip { gap: 0.7rem; padding: 0.7rem; }
+    .hh-strip-score { font-size: 1.6rem; min-width: 3.4rem; }
+    .hh-tile-k { font-size: 0.62rem; }
 }

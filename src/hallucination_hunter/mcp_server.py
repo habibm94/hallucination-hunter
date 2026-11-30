@@ -60,8 +60,10 @@ from hallucination_hunter.providers import (
 
 try:  # mcp >= 2.0
     from mcp.server.mcpserver import MCPServer as _Server
+    from mcp.server.mcpserver.exceptions import ToolError as _SdkToolError
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
+    from mcp.server.fastmcp.exceptions import ToolError as _SdkToolError
 
 _ALLOWED_EXT = {".pdf", ".xlsx", ".csv"}
 
@@ -125,25 +127,26 @@ def _hunter(provider: str, model: str) -> HallucinationHunter:
     return HallucinationHunter(provider=provider, model=model)
 
 
-def _error(exc: Exception) -> dict[str, Any]:
+class ToolCallError(_SdkToolError):
+    """Raised from a tool so the MCP client receives ``isError: true``.
+
+    Subclasses the SDK's ``ToolError``: only that class passes its message
+    to the client; any other exception is reported as a generic crash.
+
+    The message is ``[CODE] message Suggestion`` so an agent can read the
+    cause and the fix without parsing JSON.
+    """
+
+    def __init__(self, code: str, message: str, suggestion: str = "") -> None:
+        self.code = code
+        super().__init__(f"[{code}] {message}" + (f" {suggestion}" if suggestion else ""))
+
+
+def _failure(exc: Exception) -> ToolCallError:
     if isinstance(exc, (ToolInputError, IngestError)):
-        return {
-            "error": {
-                "code": "HH-INPUT",
-                "message": str(exc),
-                "suggestion": "",
-                "retry_safe": False,
-            }
-        }
+        return ToolCallError("HH-INPUT", str(exc))
     d = to_error_detail(exc)
-    return {
-        "error": {
-            "code": d.code,
-            "message": d.message,
-            "suggestion": d.suggestion,
-            "retry_safe": d.retry_safe,
-        }
-    }
+    return ToolCallError(d.code, d.message, d.suggestion)
 
 
 def _report(report: Any, expected_language: str) -> dict[str, Any]:
@@ -158,7 +161,7 @@ def _run(fn, *args, **kwargs) -> dict[str, Any]:
     try:
         return fn(*args, **kwargs)
     except (ToolInputError, IngestError, HallucinationHunterError) as exc:
-        return _error(exc)
+        raise _failure(exc) from exc
 
 
 # ------------------------------------------------------------------ #
@@ -217,8 +220,9 @@ def audit_pdf(
     """
 
     def go() -> dict[str, Any]:
+        pdf_file = safe_path(pdf_path)  # validate input before checking the key
         prov, mdl = _resolve(provider, model)
-        pdf = read_pdf(safe_path(pdf_path).read_bytes())
+        pdf = read_pdf(pdf_file.read_bytes())
         text = pdf.text(first_page, last_page)
         rep = _hunter(prov, mdl).audit(source=text, question=question, answer=answer)
         out = _report(rep, expected_language)
@@ -259,11 +263,10 @@ def audit_batch(
             lay = BatchLayout(layout)
         except ValueError:
             raise ToolInputError("layout must be 'context_in_file' or 'shared_context'.") from None
+        path = safe_path(table_path)  # validate inputs before checking the key
+        ctx_file = safe_path(context_pdf_path) if context_pdf_path else None
         prov, mdl = _resolve(provider, model)
-        ctx = shared_context
-        if context_pdf_path:
-            ctx = read_pdf(safe_path(context_pdf_path).read_bytes()).text()
-        path = safe_path(table_path)
+        ctx = read_pdf(ctx_file.read_bytes()).text() if ctx_file else shared_context
         rows = parse_batch(load_table(path.read_bytes(), path.name), lay, ctx)
         batch = run_batch(_hunter(prov, mdl), rows)
 
