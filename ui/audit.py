@@ -12,6 +12,7 @@ import streamlit as st
 
 from hallucination_hunter.batch import run_batch
 from hallucination_hunter.errors import to_error_detail
+from hallucination_hunter.exports import ExportMeta
 from hallucination_hunter.ingest import BatchRow
 from hallucination_hunter.pipeline import HallucinationHunter
 from ui.batch_view import render_batch_results
@@ -19,6 +20,7 @@ from ui.components import (
     MODE_AB,
     MODE_BATCH,
     RESULT_KEYS,
+    render_downloads,
     section_head,
     set_result,
 )
@@ -35,6 +37,20 @@ _PROGRESS_STEPS = {
 }
 
 
+def _blocked_reason(
+    provider: str | None, model: str | None, api_key: str | None, is_batch: bool, runnable: int
+) -> str | None:
+    """Why the Run button is disabled, or None when it can run."""
+    missing = [
+        n for n, v in (("provider", provider), ("model", model), ("API key", api_key)) if not v
+    ]
+    if missing:
+        return f"Section A needs: {', '.join(missing)}."
+    if is_batch and not runnable:
+        return "Load a batch file with at least one valid row."
+    return None
+
+
 def _render_execution(
     provider: str | None,
     model: str | None,
@@ -49,17 +65,8 @@ def _render_execution(
     runnable = sum(r.ok for r in batch or [])
     is_batch = mode == MODE_BATCH
 
-    missing = [
-        n for n, v in (("provider", provider), ("model", model), ("API key", api_key)) if not v
-    ]
-    blocked = bool(missing) or (is_batch and not runnable)
-    why = (
-        f"Section A needs: {', '.join(missing)}."
-        if missing
-        else "Load a batch file with at least one valid row."
-        if is_batch and not runnable
-        else None
-    )
+    why = _blocked_reason(provider, model, api_key, is_batch, runnable)
+    blocked = why is not None
 
     col_run, col_clear, col_hint = st.columns([1, 1, 3])
     with col_run:
@@ -86,6 +93,7 @@ def _render_execution(
     bar = progress_slot.progress(0.0, text="Starting…")
     try:
         hunter = HallucinationHunter(api_key=api_key, provider=provider, model=model)
+        st.session_state["last_meta"] = ExportMeta(provider or "", model or "")
 
         if is_batch:
             set_result(
@@ -141,6 +149,7 @@ def _render_ab(report_a, report_b) -> None:
     else:
         cls, txt = "hh-ab-winner-tie", f"Tie ({sa:.2f} each)"
     st.markdown(f"<div class='hh-ab-verdict {cls}'>{txt}</div>", unsafe_allow_html=True)
+    render_downloads((report_a, report_b), "ab")
     for col, label, rep in zip(st.columns(2), ("A", "B"), (report_a, report_b), strict=True):
         with col:
             st.markdown(
@@ -160,6 +169,7 @@ def _render_results() -> None:
         _render_ab(*state["last_report_pair"])
     elif state.get("last_report") is not None:
         section_head("D", "Audit Report")
+        render_downloads(state["last_report"], "single")
         render_report(state["last_report"])
 
 

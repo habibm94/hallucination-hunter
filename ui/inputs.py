@@ -123,6 +123,9 @@ def _render_format_guide(layout: BatchLayout) -> None:
         "Row 1 = header (skipped) · first sheet only · "
         f"max {MAX_BATCH_ROWS} rows · .xlsx / .csv ≤ {MAX_TABLE_BYTES // 1_048_576} MB · "
         "fill column D/C only to compare two answers"
+        "<br><b>Optional extra columns</b> (any position after these, matched by header name): "
+        "<code>Category</code> to break results down by topic, model or prompt version · "
+        "<code>Expected</code> with PASS / FAIL human labels to measure how well the AI judge agrees with you"
         "</div></div>",
         unsafe_allow_html=True,
     )

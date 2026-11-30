@@ -107,3 +107,29 @@ def set_result(key: str, value: Any) -> None:
     for k in RESULT_KEYS:
         st.session_state.pop(k, None)
     st.session_state[key] = value
+
+
+_DOWNLOADS = (
+    ("json", "JSON", "Full data for engineers, scripts and CI."),
+    ("xlsx", "Excel", "Summary, rows, every claim with evidence. Sort and filter."),
+    ("html", "Report (PDF)", "Readable report. Open it, press Ctrl+P, choose Save as PDF."),
+)
+
+
+def render_downloads(result: Any, key: str) -> None:
+    """Three download buttons (JSON, Excel, HTML report) for any audit result."""
+    from hallucination_hunter.exports import EXPORTERS, MIME, ExportMeta
+
+    meta = st.session_state.get("last_meta") or ExportMeta()
+    cols = st.columns([1, 1, 1.3, 2.7])
+    for col, (ext, label, tip) in zip(cols, _DOWNLOADS, strict=False):
+        with col:
+            st.download_button(
+                f"⤓ {label}",
+                data=EXPORTERS[ext](result, meta),
+                file_name=f"hallucination_hunter_{key}.{ext}",
+                mime=MIME[ext],
+                key=f"hh_dl_{key}_{ext}",
+                help=tip,
+                width="stretch",
+            )

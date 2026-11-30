@@ -337,7 +337,7 @@ class TestCli:
             cli.main(["--source", "s", "--question", "q", "--answer", "1889", "--output", str(out)])
             == 0
         )
-        assert json.loads(out.read_text(encoding="utf-8"))["status"] == "PASS"
+        assert json.loads(out.read_text(encoding="utf-8"))["report"]["status"] == "PASS"
         assert cli.main(["--source", "s", "--question", "q", "--answer", "1901"]) == 2
 
     def test_batch_file(self, cli, tmp_path):
@@ -350,7 +350,11 @@ class TestCli:
         out = tmp_path / "out.json"
         assert cli.main(["--input", str(f), "--output", str(out)]) == 0
         saved = json.loads(out.read_text(encoding="utf-8"))
-        assert saved[0]["status"] == "PASS" and "missing question" in saved[1]["skipped"]
+        assert saved["type"] == "batch" and saved["analytics"]["audited"] == 1
+        assert (
+            saved["rows"][0]["A"]["status"] == "PASS"
+            and "missing question" in saved["rows"][1]["skipped"]
+        )
 
     def test_bad_input_file(self, cli, tmp_path):
         assert cli.main(["--input", str(tmp_path / "nope.json")]) == 1

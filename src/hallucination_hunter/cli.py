@@ -5,8 +5,9 @@ Usage::
     hallucination-hunter --source "Paris is in France." \\
                          --question "Where is Paris?" \\
                          --answer "Paris is in Germany."
-    hallucination-hunter --input examples/golden_dataset.json --output report.json
+    hallucination-hunter --input examples/golden_dataset.json --output report.xlsx
 
+``--output`` writes .json, .xlsx or .html (open in a browser, print to PDF).
 ``--input`` takes a JSON array of objects with ``source``, ``question`` and
 ``answer`` keys. Provider and model default to ``LLM_PROVIDER`` and
 ``<PROVIDER>_MODEL`` from the environment (or ``.env``), then built-ins.
@@ -21,8 +22,10 @@ import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 
-from hallucination_hunter.batch import RowResult, run_batch
+from hallucination_hunter.analytics import analyze
+from hallucination_hunter.batch import run_batch
 from hallucination_hunter.errors import HallucinationHunterError
+from hallucination_hunter.exports import EXPORTERS, ExportMeta
 from hallucination_hunter.ingest import BatchRow
 from hallucination_hunter.models import AuditReport, AuditStatus, Verdict
 from hallucination_hunter.pipeline import HallucinationHunter
@@ -106,7 +109,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"One of: {', '.join(SUPPORTED_PROVIDERS)}.",
     )
     p.add_argument("--model", default=None, metavar="ID", help="Model id (default per provider).")
-    p.add_argument("--output", metavar="FILE", help="Save JSON report to file.")
+    p.add_argument(
+        "--output", metavar="FILE", help="Save the report: .json, .xlsx or .html (print to PDF)."
+    )
     p.add_argument(
         "--api-key",
         default=None,
@@ -117,9 +122,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _save(path: str, data: object) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, ensure_ascii=False)
+def _save(path: str, result: object, meta: ExportMeta) -> None:
+    """Write a report; the format follows the extension (.json, .xlsx, .html)."""
+    ext = os.path.splitext(path)[1].lower().lstrip(".") or "json"
+    if ext not in EXPORTERS:
+        print(
+            f"Unknown report type .{ext}; use .json, .xlsx or .html. Saving JSON.", file=sys.stderr
+        )
+        ext = "json"
+    with open(path, "wb") as fh:
+        fh.write(EXPORTERS[ext](result, meta))
     print(f"Saved to {path}")
 
 
@@ -138,20 +150,19 @@ def _run_batch_file(hunter: HallucinationHunter, path: str, output: str | None) 
     for r in result.rows:
         if r.error:
             print(f"  Row {r.row}: [{r.error.code}] {r.error.message}", file=sys.stderr)
+    a = analyze(result)
+    if a.audited:
+        print(
+            f"Pass rate {a.pass_rate.rate:.0%} (95% CI {a.pass_rate.ci_low:.0%}-{a.pass_rate.ci_high:.0%}) · "
+            f"mean {a.mean:.2f} · p10 {a.p10:.2f}"
+        )
     if output:
-        _save(output, [_row_json(r) for r in result.rows])
+        _save(output, result, _meta(hunter))
     return 2 if s["fail"] else 0
 
 
-def _row_json(r: RowResult) -> dict[str, object]:
-    out: dict[str, object] = {"row": r.row}
-    if r.report:
-        out.update(r.report.to_dict())
-    if r.error:
-        out["error"] = r.error.to_dict()
-    if r.skipped:
-        out["skipped"] = r.skipped
-    return out
+def _meta(hunter: HallucinationHunter) -> ExportMeta:
+    return ExportMeta(getattr(hunter, "provider_name", ""), getattr(hunter, "model_name", ""))
 
 
 def _run_single(hunter: HallucinationHunter, args: argparse.Namespace) -> int:
@@ -168,7 +179,7 @@ def _run_single(hunter: HallucinationHunter, args: argparse.Namespace) -> int:
         return 1
     _print_report(report)
     if args.output:
-        _save(args.output, report.to_dict())
+        _save(args.output, report, _meta(hunter))
     return 2 if report.status is AuditStatus.FAIL else 0
 
 

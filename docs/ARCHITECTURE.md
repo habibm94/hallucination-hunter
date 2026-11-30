@@ -40,7 +40,11 @@
                  providers/  base.py (retry, back-off, error mapping)
                  gemini · openai (+ OpenAI-compatible: grok, groq) · anthropic
 
-   bengali.py  rule-based language checks (no LLM), used by UI, MCP
+   analytics.py  batch statistics (pure functions over BatchResult): Wilson CIs,
+                 distribution, type Pareto, RAG failure attribution, per-category,
+                 A/B sign test + bootstrap CI, judge-vs-human kappa, insights
+   exports.py    JSON / Excel / HTML(-> PDF) reports for single, A/B and batch
+   bengali.py    rule-based language checks (no LLM), used by UI, MCP
    models.py   AuditReport, ClaimResult, ... (no I/O)
    errors.py   typed errors with stable HH-* codes
 ```
@@ -76,6 +80,16 @@ LLM calls per audit: `1 + claims + failed claims + 1`.
 | PDF | 10 MB, 200 pages | `ingest.py` |
 | Batch file | 5 MB, 50 rows | `ingest.py` |
 | Parallel judge calls | 4 (env `HH_MAX_WORKERS`) | `pipeline.py` |
+
+## Analytics definitions
+
+| Metric | Definition |
+|--------|------------|
+| Pass / fail rate CI | 95 % Wilson score interval |
+| p10 | 10th percentile of faithfulness (linear interpolation) |
+| RAG quadrant | context relevance ≥ 0.5 = retrieval OK; faithfulness ≥ 0.85 = generation OK |
+| A/B significance | exact two-sided sign test on non-tied pairs; mean B − A with a seeded percentile bootstrap (2,000 resamples) |
+| Judge agreement | positive class = hallucination; judge "flags" a row when status is WARNING or FAIL; Cohen's kappa labelled with Landis & Koch bands |
 
 ## Known limits
 

@@ -23,6 +23,12 @@
   code-switching, Sadhu/Cholito register drift and mixed numerals.
 - **MCP server.** `audit_answer`, `audit_pdf`, `audit_batch`,
   `check_bengali`, `list_providers`, sandboxed to one folder.
+- **Batch analytics.** Key findings in plain words, pass / fail rates with
+  95 % confidence intervals, score distribution, hallucination type Pareto,
+  RAG failure attribution, per-category breakdown, A/B significance testing,
+  and judge-vs-human agreement (Cohen's kappa).
+- **Reports.** JSON, Excel and an HTML report that prints to PDF, for
+  single, A/B and batch results, from the app and the CLI.
 - **CLI.** Single and JSON-batch audits; exit code 2 on any FAIL, so it
   works as a CI gate.
 - **Tests.** Offline suite covering core, providers, ingestion, Bengali,
@@ -33,8 +39,8 @@
 - **CI quality gate.** GitHub Action running the golden dataset on every PR.
 - **Dataset connectors.** Hugging Face datasets; Langfuse traces; write
   scores back to Google Sheets.
-- **Human review.** Reviewer agrees / disagrees per claim; report
-  judge-human agreement.
+- **In-app human review.** Mark each claim right or wrong in the UI
+  (row-level agreement via the Expected column is already shipped).
 - **Bengali UI.** Full interface translation.
 - **Caching.** Skip repeated (source, claim) pairs across a batch.
 - **Batch cancel.** Background execution with a Stop button.

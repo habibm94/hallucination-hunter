@@ -225,3 +225,34 @@ class TestStylesheet:
 def test_sidebar_collapses_on_phones():
     src = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
     assert 'initial_sidebar_state="auto"' in src
+
+
+def _downloads(at) -> list[str]:
+    return [d.proto.label for d in at.get("download_button")]
+
+
+def test_single_report_has_three_downloads(app):
+    _ready(app)
+    app.button(key="hh_ex_en").click().run()
+    app.button(key="hh_run_button").click().run()
+    labels = _downloads(app)
+    assert any("JSON" in x for x in labels) and any("Excel" in x for x in labels)
+    assert any("PDF" in x for x in labels)
+
+
+def test_batch_analytics_tabs_and_downloads(app):
+    csv = (
+        b"Context,Prompt,Response,Response B,Category,Expected\n"
+        b"Tower 1889.,When?,Built in 1889.,Built in 1901.,landmarks,PASS\n"
+        b"Tower 1889.,When?,Built in 1901.,Built in 1889.,history,FAIL\n"
+        b"Tower 1889.,Height?,330 m.,Built in 1901.,history,PASS\n"
+    )
+    rows = parse_batch(load_table(csv, "b.csv"), BatchLayout.CONTEXT_IN_FILE)
+    app.session_state["last_batch"] = run_batch(FakeHunter(), rows)
+    app.run()
+    assert not app.exception, app.exception
+    tabs = [t.label for t in app.tabs]
+    assert tabs == ["Overview", "Failures", "Categories", "A/B", "Judge vs human", "Rows"]
+    html = _html(app)
+    assert "Key findings" in html and "answers passed" in html
+    assert len(_downloads(app)) == 3

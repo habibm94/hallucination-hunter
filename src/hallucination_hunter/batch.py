@@ -10,6 +10,7 @@ Semantics
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -34,6 +35,9 @@ class RowResult:
     error: ErrorDetail | None = None
     error_b: ErrorDetail | None = None
     skipped: str | None = None
+    category: str = ""
+    expected: str = ""
+    duration_s: float = 0.0  # wall time spent auditing this row (A and B)
 
     @property
     def has_b(self) -> bool:
@@ -77,7 +81,15 @@ def run_batch(
     result = BatchResult()
 
     for row in rows:
-        rr = RowResult(row.row, row.question, row.answer, row.source, row.answer_b)
+        rr = RowResult(
+            row.row,
+            row.question,
+            row.answer,
+            row.source,
+            row.answer_b,
+            category=row.category,
+            expected=row.expected,
+        )
         result.rows.append(rr)
         if not row.ok:
             rr.skipped = "; ".join(row.problems)
@@ -91,6 +103,7 @@ def run_batch(
                 continue
             if on_progress:
                 on_progress(done, total, f"Row {row.row}" + (" · B" if side == "B" else ""))
+            started = time.perf_counter()
             try:
                 report = hunter.audit(source=row.source, question=row.question, answer=answer)
             except Exception as exc:  # recorded per row, never raised
@@ -108,6 +121,7 @@ def run_batch(
                 else:
                     rr.report_b = report
             finally:
+                rr.duration_s += time.perf_counter() - started
                 done += 1
     if on_progress:
         on_progress(total, total, "Done")

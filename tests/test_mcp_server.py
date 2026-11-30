@@ -199,3 +199,16 @@ def test_inputs_validated_before_api_key(tmp_path, monkeypatch):
         srv.audit_batch("../x.csv")
     with pytest.raises(srv.ToolCallError, match="File not found"):
         srv.audit_pdf("missing.pdf", "q", "a")
+
+
+def test_audit_batch_returns_analytics(env):
+    (env / "b.csv").write_text(
+        "Context,Prompt,Response,Response B,Category,Expected\n"
+        "Tower 1889.,When?,It was 1889.,It was 1901.,landmarks,PASS\n"
+        "Tower 1889.,When?,It was 1901.,,landmarks,FAIL\n",
+        encoding="utf-8",
+    )
+    out = srv.audit_batch("b.csv")
+    assert out["analytics"]["judge"]["accuracy"] == 1.0
+    assert out["analytics"]["ab"]["pairs"] == 1
+    assert out["rows"][0]["rag_quadrant"] and any("passed" in f for f in out["findings"])

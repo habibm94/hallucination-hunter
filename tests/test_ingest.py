@@ -10,7 +10,6 @@ from hallucination_hunter.ingest import (
     MAX_BATCH_ROWS,
     BatchLayout,
     IngestError,
-    csv_safe,
     google_sheet_csv_url,
     load_table,
     parse_batch,
@@ -210,17 +209,3 @@ class TestGoogleSheet:
     def test_rejects_other_hosts(self, url):
         with pytest.raises(IngestError):
             google_sheet_csv_url(url)
-
-
-@pytest.mark.parametrize(
-    "val,expected",
-    [
-        ("=HYPERLINK(1)", "'=HYPERLINK(1)"),
-        ("+1", "'+1"),
-        ("@x", "'@x"),
-        ("normal", "normal"),
-        (0.5, 0.5),
-    ],
-)
-def test_csv_safe(val, expected):
-    assert csv_safe(val) == expected

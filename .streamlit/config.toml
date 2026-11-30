@@ -4,3 +4,11 @@ maxUploadSize = 10  # MB; app enforces 10 MB PDF / 5 MB table
 
 [browser]
 gatherUsageStats = false
+
+# Native widgets and charts follow the same dark palette as ui/styles.css.
+[theme]
+base = "dark"
+primaryColor = "#00D9FF"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#1E1E1E"
+textColor = "#E6E8EC"

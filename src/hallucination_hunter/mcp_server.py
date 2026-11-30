@@ -40,6 +40,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from hallucination_hunter.analytics import analyze, insights
 from hallucination_hunter.batch import run_batch
 from hallucination_hunter.bengali import check_answer
 from hallucination_hunter.errors import HallucinationHunterError, to_error_detail
@@ -253,7 +254,13 @@ def audit_batch(
       - "shared_context":  A=Prompt, B=Response, C=Response B (optional);
         context from `shared_context` text or `context_pdf_path`.
 
-    Returns a summary plus one compact result per row (full claim detail is
+    Optional columns, found by header name: "Category" (any label, e.g. topic or
+    model) and "Expected" (human label PASS / FAIL, enables judge-agreement stats).
+
+    Returns plain-language findings, analytics (pass rate with 95% CI, score
+    distribution, hallucination types, RAG failure attribution, per-category,
+    A/B significance, judge-vs-human agreement), a summary, and one compact
+    result per row (full claim detail is
     omitted to keep responses small; use audit_answer for a single row).
     Max 50 rows. Stops early if the API key is rejected.
     """
@@ -303,7 +310,18 @@ def audit_batch(
                 if b:
                     item["B"] = b
             rows_out.append(item)
-        return {"summary": {**batch.summary(), "row_limit": MAX_BATCH_ROWS}, "rows": rows_out}
+        a = analyze(batch)
+        stats = a.to_dict()
+        stats.pop("quadrant_by_row")  # already on each row
+        for item in rows_out:
+            if item["row"] in a.quadrant_by_row:
+                item["rag_quadrant"] = a.quadrant_by_row[item["row"]]
+        return {
+            "findings": insights(a),
+            "summary": {**batch.summary(), "row_limit": MAX_BATCH_ROWS},
+            "analytics": stats,
+            "rows": rows_out,
+        }
 
     return _run(go)
 

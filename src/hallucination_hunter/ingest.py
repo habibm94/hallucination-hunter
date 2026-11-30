@@ -15,7 +15,6 @@ Security notes
 * Spreadsheet formulas are never evaluated; we read cell values only.
 * Google Sheet links are accepted only from ``docs.google.com`` and are
   rewritten to the official CSV export URL before fetching.
-* ``csv_safe`` neutralises spreadsheet formula injection in exports.
 """
 
 from __future__ import annotations
@@ -134,6 +133,8 @@ class BatchRow:
     answer: str
     answer_b: str = ""
     problems: list[str] = field(default_factory=list)
+    category: str = ""  # optional "Category" column: topic, model, prompt version...
+    expected: str = ""  # optional "Expected" column: human label, "PASS" or "FAIL"
 
     @property
     def ok(self) -> bool:
@@ -251,6 +252,7 @@ def parse_batch(
         )
 
     start = 1 if has_header else 0
+    cat_col, exp_col = _optional_columns(rows[0] if has_header and rows else [], layout)
     body = [r for r in rows[start:] if any(c.strip() for c in r)]
     if not body:
         raise IngestError("No data rows found under the header.")
@@ -263,13 +265,58 @@ def parse_batch(
         line += 1
         if not any(c.strip() for c in raw):
             continue
-        cells = list(raw) + [""] * 4
+        width = max(4, (cat_col or 0) + 1, (exp_col or 0) + 1)
+        cells = list(raw) + [""] * width
         if layout is BatchLayout.CONTEXT_IN_FILE:
             src, q, a, b = cells[0], cells[1], cells[2], cells[3]
         else:
             src, q, a, b = shared_context, cells[0], cells[1], cells[2]
-        out.append(_validate(BatchRow(line, src, q, a, b), layout))
+        row = BatchRow(line, src, q, a, b)
+        if cat_col is not None:
+            row.category = cells[cat_col].strip()[:60]
+        if exp_col is not None:
+            row.expected = _parse_expected_label(cells[exp_col], row)
+        out.append(_validate(row, layout))
     return out
+
+
+_EXPECTED_ALIASES = {  # nosec B105 - label spellings, not secrets
+    "PASS": "PASS",
+    "OK": "PASS",
+    "GOOD": "PASS",
+    "FAITHFUL": "PASS",
+    "1": "PASS",
+    "FAIL": "FAIL",
+    "BAD": "FAIL",
+    "HALLUCINATED": "FAIL",
+    "HALLUCINATION": "FAIL",
+    "0": "FAIL",
+}
+
+
+def _optional_columns(header: list[str], layout: BatchLayout) -> tuple[int | None, int | None]:
+    """Find optional columns by header name, after the layout's fixed columns."""
+    first_free = 4 if layout is BatchLayout.CONTEXT_IN_FILE else 3
+    cat = exp = None
+    for i, name in enumerate(header):
+        key = name.strip().lower()
+        if i < first_free:
+            continue
+        if key in ("category", "group", "tag", "model", "segment") and cat is None:
+            cat = i
+        elif key in ("expected", "expected label", "label", "human label", "gold") and exp is None:
+            exp = i
+    return cat, exp
+
+
+def _parse_expected_label(value: str, row: BatchRow) -> str:
+    v = value.strip().upper()
+    if not v:
+        return ""
+    if v in _EXPECTED_ALIASES:
+        return _EXPECTED_ALIASES[v]
+    row.problems.append(f"Expected must be PASS or FAIL, got {value.strip()[:20]!r}")
+    return ""
 
 
 def _validate(row: BatchRow, layout: BatchLayout) -> BatchRow:
@@ -297,29 +344,26 @@ def template_csv(layout: BatchLayout) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
     if layout is BatchLayout.CONTEXT_IN_FILE:
-        w.writerow(["Context", "Prompt", "Response", "Response B"])
+        w.writerow(["Context", "Prompt", "Response", "Response B", "Category", "Expected"])
         w.writerow(
             [
                 "The Eiffel Tower was completed in 1889 and is 330 m tall.",
                 "When was the Eiffel Tower completed?",
                 "It was completed in 1889.",
                 "It was completed in 1901.",
+                "landmarks",
+                "PASS",
             ]
         )
     else:
-        w.writerow(["Prompt", "Response", "Response B"])
+        w.writerow(["Prompt", "Response", "Response B", "Category", "Expected"])
         w.writerow(
             [
                 "What is the refund window?",
                 "Refunds are accepted within 30 days.",
                 "",
+                "billing",
+                "PASS",
             ]
         )
     return buf.getvalue().encode("utf-8-sig")
-
-
-def csv_safe(value: Any) -> Any:
-    """Prefix values that a spreadsheet would run as a formula."""
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + value
-    return value
