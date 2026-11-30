@@ -15,6 +15,9 @@ Rules:
 - Each claim must be a single, verifiable statement.
 - Do NOT combine two facts into one claim.
 - Preserve the original meaning exactly. Do not rephrase or add information.
+- Keep every claim in the SAME language and script as the text. Never translate.
+  A Bengali (বাংলা) answer gives Bengali claims; mixed-language text keeps its mix.
+- Keep numbers exactly as written (e.g. ১৮৮৯ stays ১৮৮৯).
 - If the text contains no verifiable claims, return an empty array.
 - Output ONLY a valid JSON array of strings. No explanation, no preamble, no markdown.
 

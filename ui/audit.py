@@ -6,6 +6,7 @@ from typing import Any
 
 import streamlit as st
 
+from hallucination_hunter.bengali import BengaliReport, check_answer
 from hallucination_hunter.errors import (
     MAX_ANSWER_CHARS,
     MAX_QUESTION_CHARS,
@@ -415,6 +416,9 @@ def _cached_sheet(url: str) -> list[list[str]]:
     return load_table(fetch_google_sheet(url), "sheet.csv")
 
 
+_EXPECT_LANG = {"Auto": "auto", "Bengali only (বাংলা)": "bn", "English only": "en"}
+
+
 def _render_input_fields() -> tuple[str, str, str]:
     _section_head("B", "Audit Inputs", "context · question · answer")
 
@@ -424,6 +428,16 @@ def _render_input_fields() -> tuple[str, str, str]:
         horizontal=True,
         key="hh_mode",
         help="Single: one answer. A/B: two answers side by side. Batch: many rows from a file.",
+    )
+    st.selectbox(
+        "Expected answer language",
+        list(_EXPECT_LANG),
+        key="hh_expect_lang",
+        help=(
+            "Adds rule-based language checks to the report (no extra API cost). "
+            "Auto: a Bengali source expects a Bengali answer; an English answer "
+            "to a Bengali source is allowed as cross-lingual."
+        ),
     )
 
     if mode == MODE_BATCH:
@@ -694,9 +708,46 @@ def _claim_row_html(claim: Any, idx: int) -> str:
     )
 
 
+def _lang_check(report: Any) -> BengaliReport:
+    expected = _EXPECT_LANG.get(st.session_state.get("hh_expect_lang", "Auto"), "auto")
+    return check_answer(
+        _safe_get(report, "answer", "") or "", expected, _safe_get(report, "source", "") or ""
+    )
+
+
+def _render_bengali_panel(bn: BengaliReport) -> None:
+    reg = {"sadhu": "সাধু (Sadhu)", "cholito": "চলিত (Cholito)", "mixed": "Mixed", "none": "-"}
+    lang = {"bn": "বাংলা", "en": "English", "mixed": "Mixed", "unknown": "-"}
+    facts = (
+        f"<span class='hh-strip-sub'>Language</span> <b>{lang[bn.language.value]}</b> "
+        f"({bn.bengali_ratio:.0%} Bengali)"
+        f"<span class='hh-dot'>·</span><span class='hh-strip-sub'>Register</span> "
+        f"<b>{reg[bn.register.value]}</b>"
+    )
+    if bn.acronyms:
+        facts += (
+            "<span class='hh-dot'>·</span><span class='hh-strip-sub'>Acronyms allowed</span> "
+            + _html_escape(", ".join(bn.acronyms[:5]))
+        )
+    if bn.passed:
+        body = "<div class='hh-bn-ok'>No language issues.</div>"
+        cls = "hh-bn-pass"
+    else:
+        body = "".join(f"<div class='hh-bn-flag'>{_html_escape(f)}</div>" for f in bn.flags)
+        cls = "hh-bn-fail"
+    st.markdown(
+        f"<div class='hh-bn {cls}'><div class='hh-bn-head'>"
+        f"<span class='hh-bn-title'>বাংলা checks</span>{facts}</div>{body}</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def _render_single_report(report: Any) -> None:
     _render_summary_strip(report)
     _render_taxonomy_chips(report)
+    bn = _lang_check(report)
+    if bn.relevant:
+        _render_bengali_panel(bn)
     claims = _safe_get(report, "claims", []) or []
     if not claims:
         _notice("info", "No claims were extracted from the answer.")
@@ -769,6 +820,10 @@ def _batch_table(results: list[dict]) -> list[dict]:
                 "-" if sa is None or sb is None else "A" if sa > sb else "B" if sb > sa else "Tie"
             )
         errs = [_safe_get(r.get(k), "code", "") for k in ("A_error", "B_error") if r.get(k)]
+        if a is not None:
+            bn = _lang_check(a)
+            if bn.relevant:
+                row["Language"] = "OK" if bn.passed else f"{len(bn.flags)} issue(s)"
         row["Error"] = ", ".join(errs)
         table.append(row)
     return table
@@ -804,7 +859,9 @@ def _render_batch_results(results: list[dict]) -> None:
         _notice("fail", "Batch stopped early: the API key was rejected. Fix it in Section A and rerun.")
 
     df = pd.DataFrame(table)
-    for col in ("Score B", "Winner", "Error"):
+    if "Language" in df:  # keep Error as the last column
+        df = df[[c for c in df.columns if c != "Error"] + ["Error"]]
+    for col in ("Score B", "Winner", "Language", "Error"):
         if col in df:
             df[col] = df[col].astype(object).where(df[col].notna(), "")
     st.dataframe(

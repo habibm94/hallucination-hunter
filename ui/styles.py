@@ -20,7 +20,7 @@ import streamlit as st
 _CSS = """
 <style>
 /* ---------- Font import ---------- */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Bengali:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
 /* ---------- Design tokens ---------- */
 :root {
@@ -49,7 +49,7 @@ _CSS = """
     --hh-shadow-glow:  0 0 0 1px rgba(0,217,255,0.18), 0 6px 20px rgba(0,217,255,0.12);
     --hh-trans:        0.2s ease;
 
-    --hh-font:         'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --hh-font:         'Inter', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
     --hh-font-mono:    'JetBrains Mono', 'SF Mono', Consolas, monospace;
 }
 
@@ -1239,6 +1239,20 @@ footer { display: none !important; }
 }
 [data-testid="stDownloadButton"] button p { color: var(--hh-accent) !important; }
 [data-testid="stDownloadButton"] button:hover { border-color: var(--hh-accent) !important; }
+
+/* v3 — Bengali checks panel */
+.hh-bn {
+    background: var(--hh-card); border: 1px solid var(--hh-border);
+    border-left: 3px solid var(--hh-pass); border-radius: var(--hh-radius);
+    padding: 0.55rem 0.9rem; margin: 0 0 0.6rem;
+}
+.hh-bn-fail { border-left-color: var(--hh-warn); }
+.hh-bn-head { display: flex; align-items: baseline; gap: 0.45rem; flex-wrap: wrap; font-size: 0.82rem; color: var(--hh-text); }
+.hh-bn-title { font-weight: 700; margin-right: 0.4rem; }
+.hh-dot { color: var(--hh-text-dim); }
+.hh-bn-ok { font-size: 0.8rem; color: var(--hh-text-mute); margin-top: 0.25rem; }
+.hh-bn-flag { font-size: 0.82rem; color: var(--hh-text); margin-top: 0.25rem; padding-left: 0.9rem; position: relative; }
+.hh-bn-flag::before { content: "•"; position: absolute; left: 0.2rem; color: var(--hh-warn); }
 </style>
 """
 

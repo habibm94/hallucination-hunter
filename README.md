@@ -49,6 +49,8 @@ hallucination-hunter/
 │   ├── models.py            Domain types (Pydantic v2, no I/O)
 │   ├── errors.py            Typed error system with stable codes
 │   ├── ingest.py            PDF / Excel / CSV / Google Sheet ingestion and batch validation
+│   ├── bengali.py           Rule-based Bengali checks (code-switching, register, numerals)
+│   ├── mcp_server.py        MCP server exposing audits as agent tools
 │   ├── cli.py               Command-line interface
 │   └── providers/           LLM adapter layer (Gemini, OpenAI, Anthropic, Groq)
 ├── ui/
@@ -59,7 +61,8 @@ hallucination-hunter/
 │   ├── ARCHITECTURE.md      System design and module map
 │   └── ROADMAP.md           Shipped features and planned work
 ├── examples/
-│   └── golden_dataset.json  10 labelled validation cases
+│   ├── golden_dataset.json  10 labelled validation cases
+│   └── bengali_batch.csv    Bengali batch demo (clean, code-switch, cross-lingual, register drift)
 ├── app.py                   Streamlit entry point
 ├── .env.example             Environment variable template
 ├── pyproject.toml           Project metadata and tool config
@@ -165,6 +168,79 @@ Fill the optional column to compare two answers per row. Invalid rows (empty or 
 - Only `https://docs.google.com/spreadsheets/...` links are fetched (no arbitrary URLs).
 - Exported CSVs neutralise formula injection (`=`, `+`, `-`, `@` prefixes).
 - An invalid API key stops a batch immediately instead of failing every row.
+
+---
+
+## Bengali (বাংলা) support
+
+Built for Bengali RAG systems, where generic English-first evaluators break.
+
+**In the LLM pipeline**
+- Claims are extracted in the answer's own language and script; nothing is translated.
+- Cross-lingual grounding: a Bengali source with an English answer (or the reverse) is compared by meaning.
+- Bengali and ASCII digits are treated as equal (`১৮৮৯ = 1889`), so they never count as a NUMERIC error.
+- Evidence is quoted verbatim from the source, in the source's language.
+
+**Rule-based checks** (`bengali.py`, no API calls, no cost, deterministic)
+
+| Check | Flags |
+|-------|-------|
+| Language | Expected Bengali, got English (or the reverse) |
+| Code-switching | English words inside a Bengali-only answer. Acronyms like `AI`, `PDF` are allowed |
+| Register drift | Sadhu (সাধু) forms such as `তাহার`, `করিয়াছে` mixed with Cholito (চলিত) forms such as `তার`, `করেছে` |
+| Numerals | Bengali (০-৯) and English (0-9) digits mixed in one answer |
+
+Set **Expected answer language** in the UI (Auto / Bengali only / English only). In *Auto*, a Bengali source expects a Bengali answer, while an English answer to a Bengali source is allowed as a cross-lingual case. Try `examples/bengali_batch.csv` in Batch mode.
+
+```python
+from hallucination_hunter.bengali import check_text
+check_text("এই policy অনুযায়ী refund পাওয়া যায়।", expected="bn").flags
+# ['Code-switching: 2 English word(s) in a Bengali-only answer (policy, refund).']
+```
+
+---
+
+## MCP server
+
+Hallucination Hunter runs as a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude Desktop, Claude Code, Cursor, or any MCP client can call it as a tool.
+
+| Tool | What it does | Needs API key |
+|------|--------------|:---:|
+| `audit_answer` | Audit one answer against a source text | yes |
+| `audit_pdf` | Audit one answer against a PDF (optional page range) | yes |
+| `audit_batch` | Audit an `.xlsx` / `.csv` file, same layouts as the UI | yes |
+| `check_bengali` | Rule-based Bengali checks | no |
+| `list_providers` | Providers, models, and which keys are set (never the keys) | no |
+
+**Install and test**
+
+```bash
+pip install -e ".[mcp]"
+hallucination-hunter-mcp          # starts on stdio; Ctrl+C to stop
+```
+
+**Claude Desktop** — add to `claude_desktop_config.json` (Windows: `%APPDATA%\Claude\`, macOS: `~/Library/Application Support/Claude/`), then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "hallucination-hunter": {
+      "command": "hallucination-hunter-mcp",
+      "env": {
+        "LLM_PROVIDER": "gemini",
+        "GEMINI_API_KEY": "your-key",
+        "HH_MCP_ROOT": "D:\\path\\to\\your\\files"
+      }
+    }
+  }
+}
+```
+
+If `hallucination-hunter-mcp` is not on Claude Desktop's PATH, use the full path to the executable in your virtual environment (e.g. `.venv\Scripts\hallucination-hunter-mcp.exe`).
+
+Then ask Claude things like *"Audit report.pdf pages 2-4 against this answer"* or *"Run audit_batch on eval.xlsx and summarise the failures"*.
+
+**Security:** keys are read from the server's environment only and are never accepted as tool arguments or returned. File tools can read only `.pdf`, `.xlsx`, `.csv` files inside `HH_MCP_ROOT`; path traversal and symlink escapes are rejected. The UI's size, page and row limits apply.
 
 ---
 

@@ -54,6 +54,10 @@ For ENTITY, TEMPORAL, NUMERIC, and CITATION, provide a short explanation in the 
 
 For INTRINSIC, EXTRINSIC, and LOGICAL, no explanation is needed — they are structural categories.
 
+Bengali digits (০-৯) equal ASCII digits (0-9): "১৮৮৯" and "1889" are the same value, not a NUMERIC error.
+The source and claim may be in different languages; a correct translation is not a hallucination.
+Write explanations in English, quoting values as they appear.
+
 OUTPUT FORMAT (strict JSON, no preamble, no markdown fences):
 {{
   "types": [

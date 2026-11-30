@@ -58,3 +58,6 @@ v3_ideas*
 audit_current.txt
 _dump_*.txt
 mnt/
+
+# Demo datasets are part of the repo
+!examples/*.csv

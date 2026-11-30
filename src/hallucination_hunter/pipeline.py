@@ -57,6 +57,20 @@ from hallucination_hunter.verification import NLIVerifier
 load_dotenv()
 
 
+PROVIDER_ENV_KEYS: dict[str, str] = {
+    "gemini": "GEMINI_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "grok": "XAI_API_KEY",
+    "groq": "GROQ_API_KEY",
+}
+
+
+def provider_env_key(provider: str) -> str:
+    """Environment variable holding the API key for ``provider``."""
+    return PROVIDER_ENV_KEYS.get(provider.lower().strip(), "GEMINI_API_KEY")
+
+
 class HallucinationHunter:
     """Orchestrates the full RAG Triad evaluation pipeline.
 
@@ -67,8 +81,8 @@ class HallucinationHunter:
         4. ``MetricsEngine``       — computes faithfulness and builds the report.
 
     Args:
-        api_key: Provider API key. Falls back to the ``GEMINI_API_KEY``
-            environment variable when omitted.
+        api_key: Provider API key. Falls back to the provider's own
+            environment variable (see ``PROVIDER_ENV_KEYS``) when omitted.
         provider: Provider name string (default: ``'gemini'``).
         model: Model identifier (default: ``gemini-2.5-flash-lite``).
         _provider_instance: Internal use only — pre-built provider, used
@@ -90,7 +104,7 @@ class HallucinationHunter:
             self._llm = _provider_instance
         else:
             try:
-                resolved_key = api_key or os.getenv("GEMINI_API_KEY", "")
+                resolved_key = api_key or os.getenv(provider_env_key(provider), "")
                 self._llm = create_provider(provider, resolved_key, model)
             except ProviderAuthenticationError as e:
                 raise AuthError(

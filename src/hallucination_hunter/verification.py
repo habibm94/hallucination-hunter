@@ -26,6 +26,13 @@ Classification rules:
 IMPORTANT: A claim that is true in the real world but NOT in the source is NEUTRAL, not ENTAIL.
 We are checking grounding to source, not factual accuracy.
 
+Language rules:
+- SOURCE and CLAIM may be in different languages (e.g. Bengali source, English claim).
+  Compare meaning across languages; a faithful translation of a source fact is ENTAIL.
+- Bengali digits ০১২৩৪৫৬৭৮৯ equal ASCII digits 0123456789 (১৮৮৯ = 1889).
+- "evidence" must be copied VERBATIM from the SOURCE in the source's own language.
+  Never translate or paraphrase the evidence.
+
 Output ONLY valid JSON. No explanation. No markdown.
 
 Format:

@@ -19,6 +19,11 @@ core to a full-featured evaluation platform.
 - **Compact reporting.** One-line score strip, collapsible claims sorted by
   severity, one-line error cards with hidden technical details, batch
   summary tiles and CSV export.
+- **Bengali support.** Language-preserving claim extraction, cross-lingual
+  grounding, Bengali/ASCII numeral equivalence, and rule-based checks for
+  code-switching, Sadhu/Cholito register drift, and mixed numerals.
+- **MCP server.** `audit_answer`, `audit_pdf`, `audit_batch`,
+  `check_bengali`, `list_providers` over stdio, sandboxed to one folder.
 
 ## In development
 
@@ -38,14 +43,6 @@ evaluation logic are required.
 - Provider and model selector on the configuration panel
 - Visual results: per-claim verdict cards, score gauges, evidence highlighting
 - Export: JSON and CSV download
-
-### Bengali linguistic module
-
-- Cross-lingual grounding checks for Bengali source / English answer pairs
-  and the reverse
-- Register-drift detection (Sadhu Bhasha vs. Cholitobhasha)
-- Code-switching audit for "Bengali only" instruction adherence
-- Native script enforcement via Unicode-range validation
 
 ## Planned
 
