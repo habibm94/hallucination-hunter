@@ -48,6 +48,7 @@ hallucination-hunter/
 │   ├── metrics.py           RAG Triad scoring and report assembly
 │   ├── models.py            Domain types (Pydantic v2, no I/O)
 │   ├── errors.py            Typed error system with stable codes
+│   ├── ingest.py            PDF / Excel / CSV / Google Sheet ingestion and batch validation
 │   ├── cli.py               Command-line interface
 │   └── providers/           LLM adapter layer (Gemini, OpenAI, Anthropic, Groq)
 ├── ui/
@@ -124,7 +125,46 @@ hallucination-hunter --input examples/golden_dataset.json --output report.json
 streamlit run app.py
 ```
 
-Paste your API key in the UI, choose a provider and model, and run audits interactively. Supports single-answer and A/B comparison modes.
+Paste your API key in the UI, choose a provider and model, and run audits interactively.
+
+| Mode | What you give it | What you get |
+|------|------------------|--------------|
+| **Single** | context + question + answer | one compact report |
+| **A/B Comparison** | context + question + two answers | side-by-side reports and a winner |
+| **Batch** | an Excel / CSV file or a Google Sheet link | a summary table, per-row detail, CSV export |
+
+### Context: paste or upload a PDF
+
+Any mode can take its context as pasted text or a **PDF** (text-based, up to 10 MB / 200 pages). Pick a page range; the selected text must fit the 10,000-character context limit. Scanned PDFs have no text layer and are rejected with a clear message.
+
+### Batch file format
+
+Row 1 is the header and is skipped. Only the first sheet is read. Max **50 rows**, file ≤ **5 MB**.
+
+**Layout 1: context inside the file**
+
+| A | B | C | D (optional) |
+|---|---|---|---|
+| Context | Prompt | Response | Response B |
+
+**Layout 2: one shared context** (pasted or from a PDF, applied to every row)
+
+| A | B | C (optional) |
+|---|---|---|
+| Prompt | Response | Response B |
+
+Fill the optional column to compare two answers per row. Invalid rows (empty or over-long cells) are listed with their row number and skipped; the rest still run. A **Template** button in the UI downloads a ready example for each layout.
+
+**Google Sheets:** paste the share link. Sharing must be *Anyone with the link can view*; the tab in the link (`gid`) is used.
+
+### Security notes
+
+- API keys live in session memory only; uploads are processed in memory and never written to disk.
+- Upload size, page and row limits bound cost and memory use.
+- Spreadsheet formulas are never evaluated; only cell values are read.
+- Only `https://docs.google.com/spreadsheets/...` links are fetched (no arbitrary URLs).
+- Exported CSVs neutralise formula injection (`=`, `+`, `-`, `@` prefixes).
+- An invalid API key stops a batch immediately instead of failing every row.
 
 ---
 

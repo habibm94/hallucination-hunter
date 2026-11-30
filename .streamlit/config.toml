@@ -1,5 +1,6 @@
 [server]
 headless = true
+maxUploadSize = 10  # MB; app enforces 10 MB PDF / 5 MB table
 
 [browser]
 gatherUsageStats = false

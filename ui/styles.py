@@ -1,4 +1,4 @@
-﻿"""
+"""
 Custom CSS theming for Hallucination Hunter.
 
 Design tokens (per project spec):
@@ -1109,6 +1109,136 @@ footer { display: none !important; }
     border-radius: 4px;
     cursor: default;
 }
+/* ================================================================
+   v2 — compact report, errors, uploads, batch
+   ================================================================ */
+.hh-note {
+    font-size: 0.85rem; padding: 0.45rem 0.75rem; border-radius: var(--hh-radius);
+    margin: 0.35rem 0 0.6rem; border-left: 3px solid var(--hh-border);
+    background: var(--hh-bg-elev); color: var(--hh-text-mute);
+}
+.hh-note-ok   { border-left-color: var(--hh-pass); color: var(--hh-text); }
+.hh-note-warn { border-left-color: var(--hh-warn); color: var(--hh-text); }
+.hh-note-fail { border-left-color: var(--hh-fail); color: var(--hh-text); }
+.hh-note-info { border-left-color: var(--hh-accent); }
+.hh-sub {
+    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--hh-text-dim); margin: 0.9rem 0 0.4rem;
+}
+
+/* Batch format guide */
+.hh-format table {
+    width: 100%; border-collapse: collapse; font-size: 0.85rem;
+    border: 1px solid var(--hh-border); border-radius: var(--hh-radius); overflow: hidden;
+}
+.hh-format th {
+    font-family: var(--hh-font-mono); font-size: 0.72rem; color: var(--hh-accent);
+    background: var(--hh-bg-elev); padding: 0.3rem 0.6rem; text-align: left;
+    border-right: 1px solid var(--hh-border);
+}
+.hh-format td {
+    padding: 0.45rem 0.6rem; color: var(--hh-text); border-top: 1px solid var(--hh-border);
+    border-right: 1px solid var(--hh-border);
+}
+.hh-format-notes { font-size: 0.75rem; color: var(--hh-text-dim); margin-top: 0.35rem; }
+.hh-problems {
+    margin: 0 0 0.6rem; padding-left: 1.1rem; font-size: 0.8rem; color: var(--hh-text-mute);
+    max-height: 9rem; overflow-y: auto;
+}
+
+/* Summary strip (replaces large gauge) */
+.hh-strip {
+    display: flex; align-items: center; gap: 1rem; background: var(--hh-card);
+    border: 1px solid var(--hh-border); border-radius: var(--hh-radius-lg);
+    padding: 0.8rem 1rem; margin-bottom: 0.6rem;
+}
+.hh-strip-score {
+    font-family: var(--hh-font-mono); font-size: 2rem; font-weight: 700; line-height: 1;
+    min-width: 4.2rem;
+}
+.hh-strip-mid { flex: 1; min-width: 0; }
+.hh-strip-top { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.hh-strip-top .hh-status-badge { margin: 0; padding: 0.1rem 0.55rem; font-size: 0.7rem; }
+.hh-strip-sub { font-size: 0.75rem; color: var(--hh-text-dim); }
+.hh-strip-bar {
+    position: relative; height: 6px; background: var(--hh-bg-elev);
+    border-radius: 3px; margin: 0.45rem 0; overflow: hidden;
+}
+.hh-strip-bar .hh-gauge-fill { height: 100%; border-radius: 3px; }
+.hh-strip-bar i { position: absolute; top: 0; width: 1px; height: 100%; background: var(--hh-text-dim); }
+.hh-strip-counts { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.hh-mini {
+    font-size: 0.72rem; padding: 0.1rem 0.5rem; border-radius: 999px;
+    border: 1px solid var(--hh-border);
+}
+.hh-tax-line {
+    display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin: 0 0 0.6rem 0.2rem;
+}
+
+/* Compact claims */
+.hh-claims {
+    border: 1px solid var(--hh-border); border-radius: var(--hh-radius-lg); overflow: hidden;
+    background: var(--hh-card);
+}
+.hh-claims-head {
+    font-size: 0.72rem; color: var(--hh-text-dim); padding: 0.45rem 0.9rem;
+    border-bottom: 1px solid var(--hh-border); text-transform: uppercase; letter-spacing: 0.06em;
+}
+.hh-claim-row { border-bottom: 1px solid var(--hh-border-soft); }
+.hh-claim-row:last-child { border-bottom: none; }
+.hh-claim-row summary {
+    display: flex; align-items: center; gap: 0.6rem; padding: 0.55rem 0.9rem;
+    cursor: pointer; list-style: none; transition: background 0.2s ease;
+}
+.hh-claim-row summary::-webkit-details-marker { display: none; }
+.hh-claim-row summary:hover { background: var(--hh-card-hover); }
+.hh-claim-row[open] summary { background: var(--hh-bg-elev); }
+.hh-claim-n { font-family: var(--hh-font-mono); font-size: 0.72rem; color: var(--hh-text-dim); min-width: 1.2rem; }
+.hh-claim-row .hh-verdict-badge { font-size: 0.62rem; padding: 0.1rem 0.4rem; flex-shrink: 0; min-width: 6.4rem; text-align: center; }
+.hh-claim-t { flex: 1; font-size: 0.88rem; color: var(--hh-text); line-height: 1.4; }
+.hh-claim-s { font-family: var(--hh-font-mono); font-size: 0.75rem; color: var(--hh-text-mute); }
+.hh-claim-body { padding: 0.2rem 0.9rem 0.7rem 2.7rem; }
+.hh-claim-body .hh-evidence-quote { margin: 0.3rem 0 0; font-size: 0.83rem; }
+.hh-claim-why { font-size: 0.8rem; color: var(--hh-text-mute); margin-top: 0.2rem; }
+
+/* Compact error */
+.hh-err {
+    background: rgba(255, 61, 0, 0.06); border: 1px solid rgba(255, 61, 0, 0.35);
+    border-radius: var(--hh-radius-lg); padding: 0.7rem 0.9rem;
+}
+.hh-err-top { display: flex; align-items: center; gap: 0.6rem; }
+.hh-err-icon {
+    width: 1.3rem; height: 1.3rem; border-radius: 50%; background: var(--hh-fail); color: #fff;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 0.8rem; flex-shrink: 0;
+}
+.hh-err-msg { flex: 1; font-weight: 600; color: var(--hh-text); font-size: 0.92rem; }
+.hh-err-code { font-family: var(--hh-font-mono); font-size: 0.7rem; color: var(--hh-text-dim); }
+.hh-err-fix { font-size: 0.84rem; color: var(--hh-text-mute); margin: 0.3rem 0 0 1.9rem; }
+.hh-err-tech { margin: 0.4rem 0 0 1.9rem; font-size: 0.75rem; color: var(--hh-text-dim); }
+.hh-err-tech summary { cursor: pointer; }
+.hh-err-tech div { font-family: var(--hh-font-mono); word-break: break-word; }
+
+/* Batch tiles */
+.hh-tiles { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.5rem; margin-bottom: 0.8rem; }
+.hh-tile {
+    background: var(--hh-card); border: 1px solid var(--hh-border);
+    border-radius: var(--hh-radius); padding: 0.55rem 0.7rem;
+}
+.hh-tile-v { font-family: var(--hh-font-mono); font-size: 1.3rem; font-weight: 700; color: var(--hh-text); }
+.hh-tile-k { font-size: 0.7rem; color: var(--hh-text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+@media (max-width: 800px) { .hh-tiles { grid-template-columns: repeat(3, 1fr); } }
+
+/* v2 — legibility fixes for radios and download buttons */
+[data-testid="stRadio"] label, [data-testid="stRadio"] p,
+[data-testid="stWidgetLabel"] p { color: var(--hh-text) !important; opacity: 1 !important; }
+[data-testid="stRadio"] > label p, [data-testid="stWidgetLabel"] p { color: var(--hh-text-mute) !important; font-size: 0.82rem; }
+[data-testid="stDownloadButton"] button {
+    background: var(--hh-card) !important; color: var(--hh-accent) !important;
+    border: 1px solid var(--hh-accent-lo) !important;
+}
+[data-testid="stDownloadButton"] button p { color: var(--hh-accent) !important; }
+[data-testid="stDownloadButton"] button:hover { border-color: var(--hh-accent) !important; }
 </style>
 """
 

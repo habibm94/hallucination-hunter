@@ -14,6 +14,11 @@ core to a full-featured evaluation platform.
   and end-to-end pipeline behaviour, using a fake provider for determinism.
 - **Golden dataset.** Ten validation cases spanning grounded, contradicted,
   and ungrounded answers.
+- **File ingestion.** PDF context upload with page ranges; Excel / CSV /
+  Google Sheet batch audits in two column layouts, with per-row validation.
+- **Compact reporting.** One-line score strip, collapsible claims sorted by
+  severity, one-line error cards with hidden technical details, batch
+  summary tiles and CSV export.
 
 ## In development
 

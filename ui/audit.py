@@ -13,10 +13,24 @@ from hallucination_hunter.errors import (
     HallucinationHunterError,
     make_error,
 )
+from hallucination_hunter.ingest import (
+    MAX_BATCH_ROWS,
+    MAX_PDF_BYTES,
+    MAX_PDF_PAGES,
+    MAX_TABLE_BYTES,
+    BatchLayout,
+    BatchRow,
+    IngestError,
+    PdfText,
+    csv_safe,
+    fetch_google_sheet,
+    load_table,
+    parse_batch,
+    read_pdf,
+    template_csv,
+)
 from hallucination_hunter.models import (
     AuditStatus,
-    DETAIL_TYPES,
-    HallucinationType,
 )
 from hallucination_hunter.pipeline import HallucinationHunter
 from hallucination_hunter.providers import (
@@ -25,7 +39,6 @@ from hallucination_hunter.providers import (
     SUPPORTED_PROVIDERS,
     create_provider,
 )
-
 
 _VERDICT_STYLES: dict[str, dict[str, str]] = {
     "ENTAIL": {"cls": "hh-verdict-supported", "icon": "v", "label": "SUPPORTED"},
@@ -207,94 +220,251 @@ def _render_provider_setup() -> tuple[str | None, str | None, str | None]:
 # SECTION B — Audit Inputs                                            #
 # ------------------------------------------------------------------ #
 
-def _render_input_fields() -> tuple[str, str, str]:
+MODE_SINGLE = "Single"
+MODE_AB = "A/B Comparison"
+MODE_BATCH = "Batch"
+
+CTX_PASTE = "Paste text"
+CTX_PDF = "Upload PDF"
+
+SRC_FILE = "Upload Excel / CSV"
+SRC_SHEET = "Google Sheet link"
+
+_LAYOUT_LABELS = {
+    BatchLayout.CONTEXT_IN_FILE: "Context inside the file",
+    BatchLayout.SHARED_CONTEXT: "One shared context (PDF or pasted)",
+}
+
+
+def _section_head(num: str, title: str, tag: str = "") -> None:
+    tag_html = f"<span class='hh-section-tag'>{tag}</span>" if tag else ""
     st.markdown(
         "<div class='hh-section-head'>"
-        "<span class='hh-section-num'>B</span>"
-        "<span class='hh-section-title'>Audit Inputs</span>"
-        "<span class='hh-section-tag'>source \xb7 question \xb7 answer</span>"
-        "</div>",
+        f"<span class='hh-section-num'>{num}</span>"
+        f"<span class='hh-section-title'>{title}</span>"
+        f"{tag_html}</div>",
         unsafe_allow_html=True,
     )
 
+
+def _notice(kind: str, text: str) -> None:
+    """One-line inline notice. kind: ok | warn | fail | info."""
+    st.markdown(
+        f"<div class='hh-note hh-note-{kind}'>{text}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _cached_pdf(data: bytes) -> PdfText:
+    return read_pdf(data)
+
+
+def _render_context_input(required: bool = True) -> str:
+    """Context from pasted text or an uploaded PDF. Returns the text."""
+    label = "Source Context" if required else "Shared Context"
+    choice = st.radio(
+        label,
+        [CTX_PASTE, CTX_PDF],
+        horizontal=True,
+        key="hh_ctx_choice",
+        help="The ground truth every claim is checked against.",
+    )
+
+    if choice == CTX_PASTE:
+        text = st.text_area(
+            f"{label} (max {MAX_SOURCE_CHARS:,} chars)",
+            placeholder="Paste a policy doc, KB article, or retrieved chunks...",
+            height=200,
+            max_chars=MAX_SOURCE_CHARS,
+            key="hh_input_source",
+            label_visibility="collapsed",
+        )
+        _render_char_counter(text, MAX_SOURCE_CHARS)
+        return text
+
+    up = st.file_uploader(
+        f"PDF · max {MAX_PDF_BYTES // 1_048_576} MB · {MAX_PDF_PAGES} pages · text-based (not scanned)",
+        type=["pdf"],
+        key="hh_ctx_pdf",
+    )
+    if up is None:
+        return ""
+    try:
+        pdf = _cached_pdf(up.getvalue())
+    except IngestError as e:
+        _notice("fail", _html_escape(str(e)))
+        return ""
+
+    col_a, col_b, col_c = st.columns([1, 1, 2])
+    with col_a:
+        first = st.number_input("From page", 1, pdf.page_count, 1, key="hh_pdf_first")
+    with col_b:
+        last = st.number_input(
+            "To page", 1, pdf.page_count, pdf.page_count, key="hh_pdf_last"
+        )
+    if last < first:
+        _notice("warn", "'To page' must be after 'From page'.")
+        return ""
+    text = pdf.text(int(first), int(last))
+    with col_c:
+        st.markdown("<div style='height:1.9rem'></div>", unsafe_allow_html=True)
+        _render_char_counter(text, MAX_SOURCE_CHARS)
+
+    if len(text) > MAX_SOURCE_CHARS:
+        _notice(
+            "warn",
+            f"Selected pages give {len(text):,} chars; limit is {MAX_SOURCE_CHARS:,}. "
+            "Narrow the page range.",
+        )
+        return ""
+    _notice("ok", f"{_html_escape(up.name)} · pages {first}–{last} of {pdf.page_count} loaded")
+    with st.popover("Preview extracted text"):
+        st.text(text[:3000] + ("\n…" if len(text) > 3000 else ""))
+    return text
+
+
+def _render_format_guide(layout: BatchLayout) -> None:
+    cols = layout.columns
+    head = "".join(f"<th>{'ABCD'[i]}</th>" for i in range(len(cols)))
+    body = "".join(f"<td>{c}</td>" for c in cols)
+    st.markdown(
+        "<div class='hh-format'>"
+        f"<table><tr>{head}</tr><tr>{body}</tr></table>"
+        "<div class='hh-format-notes'>"
+        "Row 1 = header (skipped) · first sheet only · "
+        f"max {MAX_BATCH_ROWS} rows · .xlsx / .csv ≤ {MAX_TABLE_BYTES // 1_048_576} MB · "
+        "fill column D/C only to compare two answers"
+        "</div></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_batch_inputs() -> list[BatchRow] | None:
+    layout = st.radio(
+        "Where is the context?",
+        list(BatchLayout),
+        format_func=_LAYOUT_LABELS.get,
+        horizontal=True,
+        key="hh_batch_layout",
+    )
+
+    shared = ""
+    if layout is BatchLayout.SHARED_CONTEXT:
+        shared = _render_context_input(required=False)
+
+    st.markdown("<div class='hh-sub'>Batch file format</div>", unsafe_allow_html=True)
+    col_guide, col_tpl = st.columns([4, 1])
+    with col_guide:
+        _render_format_guide(layout)
+    with col_tpl:
+        st.download_button(
+            "Template",
+            data=template_csv(layout),
+            file_name=f"hh_batch_template_{layout.value}.csv",
+            mime="text/csv",
+            width="stretch",
+            key=f"hh_tpl_{layout.value}",
+            help="Download an example file in this layout.",
+        )
+
+    src = st.radio("Batch source", [SRC_FILE, SRC_SHEET], horizontal=True, key="hh_batch_src")
+    rows: list[list[str]] | None = None
+    try:
+        if src == SRC_FILE:
+            up = st.file_uploader("Batch file", type=["xlsx", "csv"], key="hh_batch_file")
+            if up is not None:
+                rows = load_table(up.getvalue(), up.name)
+        else:
+            url = st.text_input(
+                "Google Sheet link",
+                placeholder="https://docs.google.com/spreadsheets/d/…",
+                key="hh_batch_url",
+                help="Sharing must be 'Anyone with the link can view'. The tab in the link (gid) is used.",
+            )
+            if url:
+                rows = _cached_sheet(url.strip())
+        if rows is None:
+            return None
+        batch = parse_batch(rows, layout, shared_context=shared)
+    except IngestError as e:
+        _notice("fail", _html_escape(str(e)))
+        return None
+
+    good = sum(r.ok for r in batch)
+    bad = len(batch) - good
+    pairs = sum(bool(r.answer_b) for r in batch if r.ok)
+    msg = f"{good} row(s) ready"
+    if pairs:
+        msg += f" · {pairs} with A/B"
+    if bad:
+        msg += f" · {bad} will be skipped"
+    _notice("ok" if not bad else "warn", msg)
+
+    if bad:
+        items = "".join(
+            f"<li><b>Row {r.row}</b> — {_html_escape('; '.join(r.problems))}</li>"
+            for r in batch if not r.ok
+        )
+        st.markdown(f"<ul class='hh-problems'>{items}</ul>", unsafe_allow_html=True)
+    return batch
+
+
+@st.cache_data(show_spinner="Fetching sheet…", ttl=60, max_entries=4)
+def _cached_sheet(url: str) -> list[list[str]]:
+    return load_table(fetch_google_sheet(url), "sheet.csv")
+
+
+def _render_input_fields() -> tuple[str, str, str]:
+    _section_head("B", "Audit Inputs", "context · question · answer")
+
     mode = st.radio(
         "Mode",
-        ["Single", "A/B Comparison"],
+        [MODE_SINGLE, MODE_AB, MODE_BATCH],
         horizontal=True,
         key="hh_mode",
-        help="Single audits one answer. A/B compares two answers side by side.",
+        help="Single: one answer. A/B: two answers side by side. Batch: many rows from a file.",
     )
 
-    source_label = f"Source Context (max {MAX_SOURCE_CHARS:,} chars)"
-    source = st.text_area(
-        source_label,
-        placeholder=(
-            "Paste knowledge base text, retrieved documents, or any "
-            "grounding material the answer should be faithful to..."
-        ),
-        height=220,
-        max_chars=MAX_SOURCE_CHARS,
-        key="hh_input_source",
-        help=(
-            "The ground truth. Every claim in the answer will be checked "
-            f"against this. Limit: {MAX_SOURCE_CHARS:,} characters."
-        ),
-    )
-    _render_char_counter(source, MAX_SOURCE_CHARS)
+    if mode == MODE_BATCH:
+        st.session_state["hh_batch_rows"] = _render_batch_inputs()
+        return "", "", ""
 
-    question_label = f"User Question (max {MAX_QUESTION_CHARS:,} chars)"
+    source = _render_context_input()
+
     question = st.text_area(
-        question_label,
+        f"User Question (max {MAX_QUESTION_CHARS:,} chars)",
         placeholder="What was asked of the LLM?",
         height=80,
         max_chars=MAX_QUESTION_CHARS,
         key="hh_input_question",
-        help=f"The question posed to the LLM. Limit: {MAX_QUESTION_CHARS:,} characters.",
     )
     _render_char_counter(question, MAX_QUESTION_CHARS)
 
-    if mode == "Single":
-        answer_label = f"LLM Answer (max {MAX_ANSWER_CHARS:,} chars)"
+    if mode == MODE_SINGLE:
         answer = st.text_area(
-            answer_label,
+            f"LLM Answer (max {MAX_ANSWER_CHARS:,} chars)",
             placeholder="Paste the model's response here...",
-            height=180,
+            height=160,
             max_chars=MAX_ANSWER_CHARS,
             key="hh_input_answer",
-            help=f"The LLM response to audit. Limit: {MAX_ANSWER_CHARS:,} characters.",
         )
         _render_char_counter(answer, MAX_ANSWER_CHARS)
         return source, question, answer
 
-    # A/B mode
     col_a, col_b = st.columns(2)
     with col_a:
-        st.markdown(
-            "<div class='hh-ab-label hh-ab-label-a'>Answer A</div>",
-            unsafe_allow_html=True,
-        )
         answer_a = st.text_area(
-            f"Answer A (max {MAX_ANSWER_CHARS:,} chars)",
-            placeholder="Paste first model response...",
-            height=180,
-            max_chars=MAX_ANSWER_CHARS,
-            key="hh_input_answer_a",
+            "Answer A", placeholder="First model response...", height=160,
+            max_chars=MAX_ANSWER_CHARS, key="hh_input_answer_a",
         )
         _render_char_counter(answer_a, MAX_ANSWER_CHARS)
     with col_b:
-        st.markdown(
-            "<div class='hh-ab-label hh-ab-label-b'>Answer B</div>",
-            unsafe_allow_html=True,
-        )
         answer_b = st.text_area(
-            f"Answer B (max {MAX_ANSWER_CHARS:,} chars)",
-            placeholder="Paste second model response...",
-            height=180,
-            max_chars=MAX_ANSWER_CHARS,
-            key="hh_input_answer_b",
+            "Answer B", placeholder="Second model response...", height=160,
+            max_chars=MAX_ANSWER_CHARS, key="hh_input_answer_b",
         )
         _render_char_counter(answer_b, MAX_ANSWER_CHARS)
-
     st.session_state["hh_answer_b"] = answer_b
     return source, question, answer_a
 
@@ -302,6 +472,24 @@ def _render_input_fields() -> tuple[str, str, str]:
 # ------------------------------------------------------------------ #
 # SECTION C — Run Audit                                               #
 # ------------------------------------------------------------------ #
+
+_RESULT_KEYS = ("last_report", "last_report_pair", "last_error", "last_batch")
+
+
+def _set_result(key: str, value: Any) -> None:
+    for k in _RESULT_KEYS:
+        st.session_state.pop(k, None)
+    st.session_state[key] = value
+
+
+def _as_detail(exc: Exception) -> Any:
+    if isinstance(exc, HallucinationHunterError):
+        return exc.detail
+    return make_error(
+        "HH-INTERNAL-001",
+        context={"exc_type": type(exc).__name__, "underlying": str(exc)},
+    )
+
 
 def _render_execution(
     provider: str | None,
@@ -311,367 +499,350 @@ def _render_execution(
     question: str,
     answer: str,
 ) -> None:
-    st.markdown(
-        "<div class='hh-section-head'>"
-        "<span class='hh-section-num'>C</span>"
-        "<span class='hh-section-title'>Run Audit</span>"
-        "</div>",
-        unsafe_allow_html=True,
-    )
+    _section_head("C", "Run Audit")
+    mode = st.session_state.get("hh_mode")
+    batch: list[BatchRow] | None = st.session_state.get("hh_batch_rows")
+    runnable = [r for r in (batch or []) if r.ok]
 
+    label = f"Run Batch ({len(runnable)})" if mode == MODE_BATCH else "Run Audit"
     col_run, col_clear, _ = st.columns([1, 1, 3])
     with col_run:
-        run_clicked = st.button(
-            "Run Audit",
-            type="primary",
-            use_container_width=True,
-            key="hh_run_button",
-        )
+        run_clicked = st.button(label, type="primary", width="stretch", key="hh_run_button")
     with col_clear:
-        clear_clicked = st.button(
-            "Clear",
-            use_container_width=True,
-            key="hh_clear_button",
-            help="Clear the last audit result.",
-        )
-
-    if clear_clicked:
-        for k in ("last_report", "last_report_pair", "last_error"):
-            st.session_state.pop(k, None)
-        st.rerun()
+        if st.button("Clear", width="stretch", key="hh_clear_button"):
+            for k in _RESULT_KEYS:
+                st.session_state.pop(k, None)
+            st.rerun()
 
     if not run_clicked:
         return
 
-    if not provider:
-        st.warning("Pick a provider in Section A.")
+    missing = [n for n, v in (("provider", provider), ("model", model), ("API key", api_key)) if not v]
+    if missing:
+        _notice("warn", f"Section A needs: {', '.join(missing)}.")
         return
-    if not model:
-        st.warning("Pick a model in Section A.")
-        return
-    if not api_key:
-        st.warning("API key is required. Enter it in Section A.")
-        return
-
-    is_ab = st.session_state.get("hh_mode") == "A/B Comparison"
 
     progress_slot = st.empty()
-    progress_bar = progress_slot.progress(0, text="Starting audit...")
-
-    stage_progress = {
-        "extracting claims": 0.15,
-        "verifying": 0.40,
-        "calculating metrics": 0.70,
-        "[a]": 0.10,
-        "[b]": 0.55,
-    }
-
-    def _on_progress(msg: str) -> None:
-        lower = msg.lower()
-        for keyword, pct in stage_progress.items():
-            if lower.startswith(keyword):
-                progress_bar.progress(pct, text=msg)
-                return
-        progress_bar.progress(0.10, text=msg)
+    bar = progress_slot.progress(0.0, text="Starting…")
 
     try:
-        provider_instance = create_provider(provider, api_key, model)
         hunter = HallucinationHunter(
             provider=provider,
             model=model,
-            _provider_instance=provider_instance,
+            _provider_instance=create_provider(provider, api_key, model),
         )
+    except Exception as e:  # bad key format, missing SDK, etc.
+        progress_slot.empty()
+        _set_result("last_error", _as_detail(e))
+        return
 
-        if is_ab:
-            answer_b = st.session_state.get("hh_answer_b", "")
-            report_a, report_b = hunter.audit_pair(
-                source=source,
-                question=question,
-                answer_a=answer,
-                answer_b=answer_b,
+    if mode == MODE_BATCH:
+        if not runnable:
+            progress_slot.empty()
+            _notice("warn", "No valid rows to run. Load a batch file above.")
+            return
+        _set_result("last_batch", _run_batch(hunter, runnable, bar))
+        progress_slot.empty()
+        return
+
+    def _on_progress(msg: str) -> None:
+        steps = {"extracting": 0.15, "verifying": 0.4, "classifying": 0.6, "calculating": 0.8}
+        pct = next((v for k, v in steps.items() if k in msg.lower()), 0.1)
+        bar.progress(pct, text=msg)
+
+    try:
+        if mode == MODE_AB:
+            pair = hunter.audit_pair(
+                source=source, question=question, answer_a=answer,
+                answer_b=st.session_state.get("hh_answer_b", ""),
                 progress_callback=_on_progress,
             )
-            progress_bar.progress(1.0, text="Done.")
-            progress_slot.empty()
-            st.session_state["last_report_pair"] = (report_a, report_b)
-            st.session_state.pop("last_report", None)
-            st.session_state.pop("last_error", None)
+            _set_result("last_report_pair", pair)
         else:
-            report = hunter.audit(
-                source=source,
-                question=question,
-                answer=answer,
-                progress_callback=_on_progress,
+            _set_result(
+                "last_report",
+                hunter.audit(source=source, question=question, answer=answer,
+                             progress_callback=_on_progress),
             )
-            progress_bar.progress(1.0, text="Done.")
-            progress_slot.empty()
-            st.session_state["last_report"] = report
-            st.session_state.pop("last_report_pair", None)
-            st.session_state.pop("last_error", None)
-
-    except HallucinationHunterError as e:
-        progress_slot.empty()
-        st.session_state["last_error"] = e.detail
-        st.session_state.pop("last_report", None)
-        st.session_state.pop("last_report_pair", None)
-
     except Exception as e:
+        _set_result("last_error", _as_detail(e))
+    finally:
         progress_slot.empty()
-        st.session_state["last_error"] = make_error(
-            "HH-INTERNAL-001",
-            context={"exc_type": type(e).__name__, "underlying": str(e)},
-        )
-        st.session_state.pop("last_report", None)
-        st.session_state.pop("last_report_pair", None)
 
 
-# ------------------------------------------------------------------ #
-# RENDERING HELPERS                                                   #
-# ------------------------------------------------------------------ #
-
-def _render_gauge(score: float) -> None:
-    pct = max(0.0, min(1.0, float(score))) * 100
-    color_cls = _score_color_class(score)
-    st.markdown(
-        f"<div class='hh-gauge-wrap'>"
-        f"<div class='hh-gauge-label'>Faithfulness Score</div>"
-        f"<div class='hh-gauge-value {color_cls}'>{score:.2f}</div>"
-        f"<div class='hh-gauge-track'>"
-        f"<div class='hh-gauge-fill {color_cls}' style='width: {pct:.1f}%;'></div>"
-        f"<div class='hh-gauge-tick' style='left: 50%;'></div>"
-        f"<div class='hh-gauge-tick' style='left: 85%;'></div>"
-        f"</div>"
-        f"<div class='hh-gauge-scale'>"
-        f"<span>0.00</span><span>0.50</span><span>0.85</span><span>1.00</span>"
-        f"</div>"
-        f"</div>",
-        unsafe_allow_html=True,
-    )
+_FATAL_CATEGORIES = {"AUTH"}
 
 
-def _render_status_badge(status_label: str) -> None:
-    style = _STATUS_STYLES.get(status_label, _STATUS_STYLES["WARNING"])
-    st.markdown(
-        f"<div class='hh-status-badge {style['cls']}'>{style['label']}</div>",
-        unsafe_allow_html=True,
-    )
+def _run_batch(hunter: HallucinationHunter, rows: list[BatchRow], bar: Any) -> list[dict]:
+    """Audit rows one by one. Per-row failures are recorded, not raised.
 
-
-def _build_count_chip(verdict_key: str, count: int) -> str:
-    vstyle = _VERDICT_STYLES[verdict_key]
-    return (
-        f"<div class='hh-count-chip {vstyle['cls']}'>"
-        f"<span class='hh-count-icon'>{vstyle['icon']}</span>"
-        f"<span class='hh-count-num'>{count}</span>"
-        f"<span class='hh-count-lbl'>{vstyle['label']}</span>"
-        f"</div>"
-    )
-
-
-def _render_taxonomy_panel(report: Any) -> None:
-    summary = report.hallucination_summary()
-    rows_html = ""
-    for ht in HallucinationType:
-        explanations = summary.get(ht, [])
-        count = len(explanations)
-        color = _TAXONOMY_COLORS.get(ht.value, "#9AA0AC")
-        is_detail = ht in DETAIL_TYPES
-        row_cls = "hh-tax-row-active" if count > 0 else "hh-tax-row-dim"
-        count_cls = "hh-tax-count-active" if count > 0 else "hh-tax-count-dim"
-
-        chip = (
-            f"<span class='hh-tax-chip' style='"
-            f"background: {color}22; color: {color}; "
-            f"border: 1px solid {color}55;'>"
-            f"{ht.value}</span>"
-        )
-        row = (
-            f"<div class='hh-tax-row {row_cls}'>"
-            f"{chip}"
-            f"<span class='hh-tax-count {count_cls}'>{count}</span>"
-        )
-
-        if is_detail and count > 0:
-            details = "".join(
-                f"<div class='hh-tax-explanation'>"
-                f"{_html_escape(e)}</div>"
-                for e in explanations if e
-            )
-            if details:
-                row += f"<div class='hh-tax-details'>{details}</div>"
-
-        row += "</div>"
-        rows_html += row
-
-    st.markdown(
-        f"<div class='hh-tax-grid'>{rows_html}</div>",
-        unsafe_allow_html=True,
-    )
-
-
-def _render_claim_card(claim: Any, idx: int) -> None:
-    """Render a single claim as a self-contained HTML card.
-
-    Deliberately does NOT use st.expander. The expander widget injects a
-    Material-icon chevron into its <summary>; on some Streamlit builds the
-    icon font fails to load and the raw class name ('_arrow_down_right')
-    renders as visible text, overlapping the label. A plain card removes
-    that failure surface entirely - every claim is always visible.
+    Stops early on auth errors: every remaining row would fail the same way.
     """
-    text = _safe_get(claim, "claim", "") or _safe_get(claim, "text", "")
-    verdict_raw = _safe_get(claim, "verdict", "NEUTRAL")
-    verdict = (
-        verdict_raw.value
-        if hasattr(verdict_raw, "value")
-        else str(verdict_raw).upper()
-    )
-    score = float(_safe_get(claim, "score", 0.0) or 0.0)
-    evidence = (
-        _safe_get(claim, "source_evidence", "")
-        or _safe_get(claim, "evidence", "")
-        or ""
-    )
+    jobs = [(r, "A", r.answer) for r in rows] + [(r, "B", r.answer_b) for r in rows if r.answer_b]
+    jobs.sort(key=lambda j: (j[0].row, j[1]))
+    by_row: dict[int, dict] = {}
 
-    # Hallucination type chips
-    tags = _safe_get(claim, "hallucination_tags", []) or []
-    tag_chips = ""
-    for tag in tags:
-        t_type = _safe_get(tag, "type", None)
-        if t_type is None:
-            continue
-        t_val = t_type.value if hasattr(t_type, "value") else str(t_type).upper()
-        color = _TAXONOMY_COLORS.get(t_val, "#9AA0AC")
-        tag_chips += (
-            f"<span class='hh-tag-chip' style='"
-            f"background: {color}22; color: {color}; "
-            f"border: 1px solid {color}55;'>"
-            f"{t_val}</span> "
-        )
+    for i, (row, side, ans) in enumerate(jobs, 1):
+        bar.progress((i - 1) / len(jobs), text=f"Row {row.row}{' · B' if side == 'B' else ''} ({i}/{len(jobs)})")
+        entry = by_row.setdefault(row.row, {"row": row.row, "question": row.question})
+        try:
+            entry[side] = hunter.audit(source=row.source, question=row.question, answer=ans)
+        except Exception as e:
+            detail = _as_detail(e)
+            entry[f"{side}_error"] = detail
+            cat = _safe_get(detail, "category", "")
+            if (cat.value if hasattr(cat, "value") else str(cat)) in _FATAL_CATEGORIES:
+                entry["fatal"] = True
+                break
+    for row in rows:  # rows never reached because of a fatal error
+        by_row.setdefault(row.row, {"row": row.row, "question": row.question, "skipped": True})
+    bar.progress(1.0, text="Done.")
+    return [by_row[k] for k in sorted(by_row)]
 
-    style = _VERDICT_STYLES.get(verdict, _VERDICT_STYLES["NEUTRAL"])
+
+# ------------------------------------------------------------------ #
+# RENDERING — compact report                                          #
+# ------------------------------------------------------------------ #
+
+def _verdict_of(claim: Any) -> str:
+    v = _safe_get(claim, "verdict", "NEUTRAL")
+    return v.value if hasattr(v, "value") else str(v).upper()
+
+
+def _render_summary_strip(report: Any) -> None:
+    score = float(_safe_get(report, "faithfulness_score", 0.0) or 0.0)
+    status = _get_status_label(_safe_get(report, "status", "WARNING"))
+    style = _STATUS_STYLES.get(status, _STATUS_STYLES["WARNING"])
+    claims = _safe_get(report, "claims", []) or []
+    verdicts = [_verdict_of(c) for c in claims]
     pct = max(0.0, min(1.0, score)) * 100
+    color = _score_color_class(score)
 
-    if evidence:
-        evidence_html = (
-            f"<div class='hh-evidence'>"
-            f"<div class='hh-evidence-label'>Matching evidence</div>"
-            f"<blockquote class='hh-evidence-quote'>"
-            f"{_html_escape(evidence)}</blockquote>"
-            f"</div>"
-        )
-    else:
-        evidence_html = (
-            "<div class='hh-evidence hh-evidence-empty'>"
-            "<div class='hh-evidence-label'>No matching evidence in source.</div>"
-            "</div>"
-        )
+    counts = "".join(
+        f"<span class='hh-mini {_VERDICT_STYLES[k]['cls']}'>"
+        f"{verdicts.count(k)} {_VERDICT_STYLES[k]['label'].lower()}</span>"
+        for k in ("ENTAIL", "CONTRADICT", "NEUTRAL")
+    )
+    rel = _safe_get(report, "answer_relevancy_score", None)
+    rel_html = (
+        f"<span class='hh-strip-sub'>relevance {float(rel):.2f}</span>" if rel is not None else ""
+    )
 
     st.markdown(
-        f"<div class='hh-claim-card'>"
-        f"<div class='hh-claim-head'>"
-        f"<span class='hh-claim-index'>Claim {idx + 1}</span>"
-        f"<span class='hh-verdict-badge {style['cls']}'>{style['label']}</span>"
-        f"</div>"
-        f"<div class='hh-claim-text'>{_html_escape(text)}</div>"
-        f"<div class='hh-claim-meta'>"
-        f"{tag_chips}"
-        f"<span class='hh-claim-conf-label'>NLI score</span>"
-        f"</div>"
-        f"<div class='hh-conf-bar'>"
-        f"<div class='hh-conf-fill {style['cls']}' style='width: {pct:.1f}%;'></div>"
-        f"</div>"
-        f"<div class='hh-conf-value'>{score:.2f}</div>"
-        f"{evidence_html}"
-        f"</div>",
+        "<div class='hh-strip'>"
+        f"<div class='hh-strip-score {color}'>{score:.2f}</div>"
+        "<div class='hh-strip-mid'>"
+        f"<div class='hh-strip-top'><span class='hh-status-badge {style['cls']}'>{style['label']}</span>"
+        f"<span class='hh-strip-sub'>faithfulness</span>{rel_html}</div>"
+        f"<div class='hh-strip-bar'><div class='hh-gauge-fill {color}' style='width:{pct:.1f}%'></div>"
+        "<i style='left:50%'></i><i style='left:85%'></i></div>"
+        f"<div class='hh-strip-counts'>{counts}</div>"
+        "</div></div>",
         unsafe_allow_html=True,
     )
+
+
+def _render_taxonomy_chips(report: Any) -> None:
+    summary = report.hallucination_summary() if hasattr(report, "hallucination_summary") else {}
+    found = [(ht, len(v)) for ht, v in summary.items() if v]
+    if not found:
+        return
+    chips = "".join(
+        f"<span class='hh-tag-chip' style='background:{_TAXONOMY_COLORS.get(ht.value, '#9AA0AC')}22;"
+        f"color:{_TAXONOMY_COLORS.get(ht.value, '#9AA0AC')};"
+        f"border:1px solid {_TAXONOMY_COLORS.get(ht.value, '#9AA0AC')}55'>{ht.value} ×{n}</span>"
+        for ht, n in found
+    )
+    st.markdown(
+        f"<div class='hh-tax-line'><span class='hh-strip-sub'>Hallucination types</span>{chips}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _claim_row_html(claim: Any, idx: int) -> str:
+    text = _safe_get(claim, "claim", "") or ""
+    verdict = _verdict_of(claim)
+    style = _VERDICT_STYLES.get(verdict, _VERDICT_STYLES["NEUTRAL"])
+    score = float(_safe_get(claim, "score", 0.0) or 0.0)
+    evidence = _safe_get(claim, "source_evidence", "") or ""
+
+    tags = ""
+    expl = ""
+    for tag in _safe_get(claim, "hallucination_tags", []) or []:
+        t = _safe_get(tag, "type", None)
+        if t is None:
+            continue
+        tv = t.value if hasattr(t, "value") else str(t).upper()
+        c = _TAXONOMY_COLORS.get(tv, "#9AA0AC")
+        tags += f"<span class='hh-tag-chip' style='color:{c};border:1px solid {c}55'>{tv}</span>"
+        e = _safe_get(tag, "explanation", "")
+        if e:
+            expl += f"<div class='hh-claim-why'>{_html_escape(e)}</div>"
+
+    ev = (
+        f"<blockquote class='hh-evidence-quote'>{_html_escape(evidence)}</blockquote>"
+        if evidence else "<div class='hh-claim-why'>No matching evidence in source.</div>"
+    )
+    return (
+        f"<details class='hh-claim-row'>"
+        f"<summary><span class='hh-claim-n'>{idx + 1}</span>"
+        f"<span class='hh-verdict-badge {style['cls']}'>{style['label']}</span>"
+        f"<span class='hh-claim-t'>{_html_escape(text)}</span>{tags}"
+        f"<span class='hh-claim-s'>{score:.2f}</span></summary>"
+        f"<div class='hh-claim-body'>{expl}{ev}</div>"
+        f"</details>"
+    )
+
+
+def _render_single_report(report: Any) -> None:
+    _render_summary_strip(report)
+    _render_taxonomy_chips(report)
+    claims = _safe_get(report, "claims", []) or []
+    if not claims:
+        _notice("info", "No claims were extracted from the answer.")
+        return
+    # Problems first, supported last: reviewers care about drift.
+    order = {"CONTRADICT": 0, "NEUTRAL": 1, "ENTAIL": 2}
+    ranked = sorted(enumerate(claims), key=lambda p: order.get(_verdict_of(p[1]), 1))
+    rows = "".join(_claim_row_html(c, i) for i, c in ranked)
+    st.markdown(
+        f"<div class='hh-claims'><div class='hh-claims-head'>Claims · click to see evidence</div>{rows}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _error_parts(detail: Any) -> tuple[str, str, str, bool]:
+    code = _safe_get(detail, "code", "HH-INTERNAL-001")
+    message = _safe_get(detail, "message", "Unknown error.")
+    suggestion = _safe_get(detail, "suggestion", "")
+    retry = bool(_safe_get(detail, "retry_safe", False))
+    return code, message, suggestion, retry
 
 
 def _render_error(detail: Any) -> None:
+    code, message, suggestion, retry = _error_parts(detail)
+    ctx = _safe_get(detail, "context", {}) or {}
+    tech = ""
+    if ctx:
+        lines = "".join(
+            f"<div><b>{_html_escape(k)}</b>: {_html_escape(str(v)[:300])}</div>"
+            for k, v in ctx.items()
+        )
+        tech = f"<details class='hh-err-tech'><summary>Technical details</summary>{lines}</details>"
+    retry_txt = "Safe to retry." if retry else ""
     st.markdown(
-        "<div class='hh-section-head'>"
-        "<span class='hh-section-num'>D</span>"
-        "<span class='hh-section-title'>Audit Failed</span>"
-        "</div>",
-        unsafe_allow_html=True,
-    )
-
-    code = _safe_get(detail, "code", "HH-INTERNAL-001")
-    category = _safe_get(detail, "category", "INTERNAL")
-    category_label = (
-        category.value if hasattr(category, "value") else str(category)
-    )
-    message = _safe_get(detail, "message", "Unknown error.")
-    suggestion = _safe_get(detail, "suggestion", "")
-    retry_safe = bool(_safe_get(detail, "retry_safe", False))
-
-    retry_chip = (
-        "<span class='hh-error-retry hh-error-retry-yes'>retry-safe</span>"
-        if retry_safe
-        else "<span class='hh-error-retry hh-error-retry-no'>not retry-safe</span>"
-    )
-
-    st.markdown(
-        f"<div class='hh-error-card'>"
-        f"<div class='hh-error-head'>"
-        f"<span class='hh-error-code'>{_html_escape(code)}</span>"
-        f"<span class='hh-error-cat'>{_html_escape(category_label)}</span>"
-        f"{retry_chip}"
-        f"</div>"
-        f"<div class='hh-error-msg'>{_html_escape(message)}</div>"
-        f"<div class='hh-error-sug'>"
-        f"<div class='hh-error-sug-label'>Suggestion</div>"
-        f"<div>{_html_escape(suggestion)}</div>"
-        f"</div>"
-        f"</div>",
+        "<div class='hh-err'>"
+        f"<div class='hh-err-top'><span class='hh-err-icon'>!</span>"
+        f"<span class='hh-err-msg'>{_html_escape(message)}</span>"
+        f"<span class='hh-err-code'>{_html_escape(code)}</span></div>"
+        f"<div class='hh-err-fix'>{_html_escape(suggestion)} {retry_txt}</div>"
+        f"{tech}</div>",
         unsafe_allow_html=True,
     )
 
 
 # ------------------------------------------------------------------ #
-# Single report renderer (used for both single and each A/B column)   #
+# RENDERING — batch                                                   #
 # ------------------------------------------------------------------ #
 
-def _render_single_report(report: Any) -> None:
-    score = float(_safe_get(report, "faithfulness_score", 0.0) or 0.0)
-    status_label = _get_status_label(_safe_get(report, "status", "WARNING"))
-    claims = _safe_get(report, "claims", []) or []
+def _score_or_none(rep: Any) -> float | None:
+    return None if rep is None else float(_safe_get(rep, "faithfulness_score", 0.0) or 0.0)
 
-    col_gauge, col_meta = st.columns([2, 1])
-    with col_gauge:
-        _render_gauge(score)
-    with col_meta:
-        _render_status_badge(status_label)
-        verdicts = []
-        for c in claims:
-            v = _safe_get(c, "verdict", "NEUTRAL")
-            v = v.value if hasattr(v, "value") else str(v).upper()
-            verdicts.append(v)
-        counts = {
-            "ENTAIL": verdicts.count("ENTAIL"),
-            "CONTRADICT": verdicts.count("CONTRADICT"),
-            "NEUTRAL": verdicts.count("NEUTRAL"),
+
+def _batch_table(results: list[dict]) -> list[dict]:
+    table = []
+    for r in results:
+        a, b = r.get("A"), r.get("B")
+        row = {
+            "Row": r["row"],
+            "Prompt": (r["question"][:70] + "…") if len(r["question"]) > 70 else r["question"],
+            "Score": _score_or_none(a),
+            "Status": _get_status_label(a.status) if a else ("SKIPPED" if r.get("skipped") else "ERROR"),
+            "Claims": a.total_claims if a else None,
+            "Contradicted": a.contradicted_claims if a else None,
+            "Not found": a.ungrounded_claims if a else None,
         }
-        chips_html = "".join(
-            _build_count_chip(k, v) for k, v in counts.items()
-        )
-        st.markdown(
-            f"<div class='hh-count-grid'>{chips_html}</div>",
-            unsafe_allow_html=True,
-        )
+        if "B" in r or "B_error" in r:
+            row["Score B"] = _score_or_none(b)
+            sa, sb = row["Score"], row["Score B"]
+            row["Winner"] = (
+                "-" if sa is None or sb is None else "A" if sa > sb else "B" if sb > sa else "Tie"
+            )
+        errs = [_safe_get(r.get(k), "code", "") for k in ("A_error", "B_error") if r.get(k)]
+        row["Error"] = ", ".join(errs)
+        table.append(row)
+    return table
 
-    _render_taxonomy_panel(report)
 
+def _render_batch_results(results: list[dict]) -> None:
+    import pandas as pd
+
+    _section_head("D", "Batch Report")
+    table = _batch_table(results)
+    scores = [t["Score"] for t in table if t["Score"] is not None]
+    statuses = [t["Status"] for t in table]
+    avg = sum(scores) / len(scores) if scores else 0.0
+
+    tiles = [
+        ("Rows", str(len(table)), ""),
+        ("Avg score", f"{avg:.2f}", _score_color_class(avg) if scores else ""),
+        ("Pass", str(statuses.count("PASS")), "hh-gauge-pass"),
+        ("Warning", str(statuses.count("WARNING")), "hh-gauge-warn"),
+        ("Fail", str(statuses.count("FAIL")), "hh-gauge-fail"),
+        ("Errors", str(statuses.count("ERROR") + statuses.count("SKIPPED")),
+         "hh-gauge-fail" if {"ERROR", "SKIPPED"} & set(statuses) else ""),
+    ]
     st.markdown(
-        "<h3 class='hh-h3'>Claims Breakdown</h3>",
+        "<div class='hh-tiles'>" + "".join(
+            f"<div class='hh-tile'><div class='hh-tile-v {c}'>{v}</div><div class='hh-tile-k'>{k}</div></div>"
+            for k, v, c in tiles
+        ) + "</div>",
         unsafe_allow_html=True,
     )
-    if not claims:
-        st.info("No claims were extracted from the answer.")
-        return
 
-    for idx, claim in enumerate(claims):
-        _render_claim_card(claim, idx)
+    if any(r.get("fatal") for r in results):
+        _notice("fail", "Batch stopped early: the API key was rejected. Fix it in Section A and rerun.")
+
+    df = pd.DataFrame(table)
+    for col in ("Score B", "Winner", "Error"):
+        if col in df:
+            df[col] = df[col].astype(object).where(df[col].notna(), "")
+    st.dataframe(
+        df,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Score": st.column_config.NumberColumn("Score", format="%.2f"),
+
+        },
+    )
+    export = df.map(csv_safe) if hasattr(df, "map") else df.applymap(csv_safe)
+    st.download_button(
+        "Download CSV",
+        data=export.to_csv(index=False).encode("utf-8-sig"),
+        file_name="hallucination_hunter_batch.csv",
+        mime="text/csv",
+        key="hh_batch_dl",
+    )
+
+    st.markdown("<div class='hh-sub'>Row detail</div>", unsafe_allow_html=True)
+    pick = st.selectbox(
+        "Row", [r["row"] for r in results],
+        format_func=lambda n: f"Row {n}", key="hh_batch_pick", label_visibility="collapsed",
+    )
+    entry = next(r for r in results if r["row"] == pick)
+    sides = [s for s in ("A", "B") if s in entry or f"{s}_error" in entry] or ["A"]
+    cols = st.columns(len(sides))
+    for col, side in zip(cols, sides, strict=True):
+        with col:
+            if len(sides) > 1:
+                st.markdown(f"<div class='hh-ab-report-label'>Answer {side}</div>", unsafe_allow_html=True)
+            if entry.get(side) is not None:
+                _render_single_report(entry[side])
+            elif entry.get("skipped"):
+                _notice("info", "Not run: the batch stopped before this row.")
+            else:
+                _render_error(entry[f"{side}_error"])
 
 
 # ------------------------------------------------------------------ #
@@ -681,72 +852,39 @@ def _render_single_report(report: Any) -> None:
 def _render_results() -> None:
     error = st.session_state.get("last_error")
     if error is not None:
+        _section_head("D", "Audit Failed")
         _render_error(error)
         return
 
-    is_ab = st.session_state.get("hh_mode") == "A/B Comparison"
+    batch = st.session_state.get("last_batch")
+    if batch is not None:
+        _render_batch_results(batch)
+        return
 
-    if is_ab:
-        pair = st.session_state.get("last_report_pair")
-        if pair is None:
-            return
+    pair = st.session_state.get("last_report_pair")
+    if pair is not None:
         report_a, report_b = pair
-
-        st.markdown(
-            "<div class='hh-section-head'>"
-            "<span class='hh-section-num'>D</span>"
-            "<span class='hh-section-title'>A/B Comparison Report</span>"
-            "</div>",
-            unsafe_allow_html=True,
-        )
-
-        score_a = float(_safe_get(report_a, "faithfulness_score", 0.0) or 0.0)
-        score_b = float(_safe_get(report_b, "faithfulness_score", 0.0) or 0.0)
-
-        if score_a > score_b:
-            winner_cls = "hh-ab-winner-a"
-            winner_text = f"Answer A wins ({score_a:.2f} vs {score_b:.2f})"
-        elif score_b > score_a:
-            winner_cls = "hh-ab-winner-b"
-            winner_text = f"Answer B wins ({score_b:.2f} vs {score_a:.2f})"
+        _section_head("D", "A/B Comparison Report")
+        sa = float(_safe_get(report_a, "faithfulness_score", 0.0) or 0.0)
+        sb = float(_safe_get(report_b, "faithfulness_score", 0.0) or 0.0)
+        if sa > sb:
+            cls, txt = "hh-ab-winner-a", f"Answer A wins ({sa:.2f} vs {sb:.2f})"
+        elif sb > sa:
+            cls, txt = "hh-ab-winner-b", f"Answer B wins ({sb:.2f} vs {sa:.2f})"
         else:
-            winner_cls = "hh-ab-winner-tie"
-            winner_text = f"Tie ({score_a:.2f} each)"
-
-        st.markdown(
-            f"<div class='hh-ab-verdict {winner_cls}'>{winner_text}</div>",
-            unsafe_allow_html=True,
-        )
-
+            cls, txt = "hh-ab-winner-tie", f"Tie ({sa:.2f} each)"
+        st.markdown(f"<div class='hh-ab-verdict {cls}'>{txt}</div>", unsafe_allow_html=True)
         col_a, col_b = st.columns(2)
-        with col_a:
-            st.markdown(
-                "<div class='hh-ab-report-label'>Report A</div>",
-                unsafe_allow_html=True,
-            )
-            _render_single_report(report_a)
-        with col_b:
-            st.markdown(
-                "<div class='hh-ab-report-label'>Report B</div>",
-                unsafe_allow_html=True,
-            )
-            _render_single_report(report_b)
+        for col, label, rep in ((col_a, "A", report_a), (col_b, "B", report_b)):
+            with col:
+                st.markdown(f"<div class='hh-ab-report-label'>Answer {label}</div>", unsafe_allow_html=True)
+                _render_single_report(rep)
         return
 
-    # Single mode
     report = st.session_state.get("last_report")
-    if report is None:
-        return
-
-    st.markdown(
-        "<div class='hh-section-head'>"
-        "<span class='hh-section-num'>D</span>"
-        "<span class='hh-section-title'>Audit Report</span>"
-        "</div>",
-        unsafe_allow_html=True,
-    )
-
-    _render_single_report(report)
+    if report is not None:
+        _section_head("D", "Audit Report")
+        _render_single_report(report)
 
 
 # ------------------------------------------------------------------ #
@@ -758,27 +896,16 @@ def audit_ui() -> None:
         "<div class='hh-page-head'>"
         "<h1 class='hh-page-title'>Audit an LLM Answer</h1>"
         "<p class='hh-page-sub'>"
-        "Three inputs \xb7 one report. Extract atomic claims, verify each "
-        "against the source via NLI, and surface every drift."
+        "Paste or upload a source, add the answer (or a whole batch), and get a "
+        "per-claim verdict on every drift."
         "</p>"
         "</div>",
         unsafe_allow_html=True,
     )
-
-    with st.container():
-        provider, model, api_key = _render_provider_setup()
-
+    provider, model, api_key = _render_provider_setup()
     st.markdown("<div class='hh-section-gap'></div>", unsafe_allow_html=True)
-
-    with st.container():
-        source, question, answer = _render_input_fields()
-
+    source, question, answer = _render_input_fields()
     st.markdown("<div class='hh-section-gap'></div>", unsafe_allow_html=True)
-
-    with st.container():
-        _render_execution(provider, model, api_key, source, question, answer)
-
+    _render_execution(provider, model, api_key, source, question, answer)
     st.markdown("<div class='hh-section-gap'></div>", unsafe_allow_html=True)
-
-    with st.container():
-        _render_results()
+    _render_results()
