@@ -1,5 +1,13 @@
 # Hallucination Hunter
 
+### ▶ Try it live: **[hallucination-hunter.streamlit.app](https://hallucination-hunter.streamlit.app)**
+
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://hallucination-hunter.streamlit.app)
+
+No install needed. Bring your own API key (Google Gemini has a free tier). If the app has been idle it may take about 30 seconds to wake up.
+
+---
+
 **Check whether an AI answer is actually backed by its source document, claim by claim.**
 
 You give it a document, the question that was asked, and the AI's answer. It splits the answer into individual facts, checks each fact against the document, and tells you which ones are supported, which ones contradict the source, and which ones were made up.
